@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import { createWorker, PSM } from "tesseract.js";
 import { supabase } from "../lib/supabase";
 
 interface Thought {
@@ -8,6 +9,8 @@ interface Thought {
   content: string;
   created_at: string;
   is_favourite: boolean;
+  image_url?: string | null;
+  extracted_text?: string | null;
 }
 
 // 1. Crisp Vector/CSS Vine-Wrapped Terracotta Folder
@@ -183,6 +186,7 @@ export default function HomePage() {
   const [thoughtText, setThoughtText] = useState("");
   const [thoughts, setThoughts] = useState<Thought[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isExtracting, setIsExtracting] = useState(false);
   const [activeTab, setActiveTab] = useState("home.");
   const [isListening, setIsListening] = useState(false);
 
@@ -191,12 +195,13 @@ export default function HomePage() {
   const [editContent, setEditContent] = useState("");
 
   const recognitionRef = useRef<any>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const navItems = [
     { id: "home.", label: "home", icon: "🌻" },
     { id: "my garden.", label: "my garden", icon: "🌱" },
+    { id: "image notes.", label: "image notes", icon: "🖼️" },
     { id: "collections.", label: "collections", icon: "🧺" },
-    { id: "rediscover.", label: "rediscover", icon: "☁️" },
     { id: "favourites.", label: "favourites", icon: "⭐" },
   ];
 
@@ -217,7 +222,7 @@ export default function HomePage() {
     fetchThoughts();
   }, []);
 
-  // Save a new thought to Supabase (with clear error feedback)
+  // Save a text thought to Supabase
   const handleSaveThought = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!thoughtText.trim()) return;
@@ -241,7 +246,145 @@ export default function HomePage() {
     }
   };
 
-  // Toggle Star / Favourite in Supabase
+  // Helper: Clean & convert aesthetic/dark quote images into high-contrast black-on-white for sharp OCR
+  const preprocessImageForOCR = (file: File): Promise<string> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        const scale = 2; // 2x upscale makes small serif fonts much clearer
+        canvas.width = img.width * scale;
+        canvas.height = img.height * scale;
+        const ctx = canvas.getContext("2d")!;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imageData.data;
+
+        // Calculate average brightness to detect dark-background quote images
+        let totalBrightness = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          totalBrightness += (data[i] + data[i + 1] + data[i + 2]) / 3;
+        }
+        const avgBrightness = totalBrightness / (data.length / 4);
+        const isDarkTheme = avgBrightness < 128;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          let val: number;
+
+          if (isDarkTheme) {
+            // Keep bright white quote text, suppress dim tilted book pages, and invert to black-on-white
+            val = gray > 145 ? 0 : 255;
+          } else {
+            // For light screenshots, sharpen dark text onto pure white
+            val = gray < 140 ? 0 : 255;
+          }
+
+          data[i] = val;
+          data[i + 1] = val;
+          data[i + 2] = val;
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        resolve(canvas.toDataURL("image/png"));
+      };
+      img.src = URL.createObjectURL(file);
+    });
+  };
+
+  // Upload Screenshot -> Clean Image -> Extract Words via OCR -> Save to 'image notes.'
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsExtracting(true);
+
+    try {
+      // 1. Upload original aesthetic image to Supabase Storage
+      const fileExt = file.name.split(".").pop();
+      const fileName = `${Date.now()}.${fileExt}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from("thought-images")
+        .upload(fileName, file);
+
+      if (uploadError) {
+        alert("Image Upload Error: " + uploadError.message);
+        setIsExtracting(false);
+        return;
+      }
+
+      const { data: publicUrlData } = supabase.storage
+        .from("thought-images")
+        .getPublicUrl(fileName);
+
+      const publicUrl = publicUrlData.publicUrl;
+
+      // 2. Preprocess image & extract clean words with Sparse Text mode
+      const processedDataUrl = await preprocessImageForOCR(file);
+      const worker = await createWorker("eng");
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SPARSE_TEXT,
+      });
+      const ret = await worker.recognize(processedDataUrl);
+      await worker.terminate();
+
+      // Remove random 1-2 character background noise lines
+      const cleanLines = ret.data.text
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.replace(/[^a-zA-Z0-9]/g, "").length >= 3);
+
+      const cleanedExtracted =
+        cleanLines.join("\n") || "(No readable text detected in this image)";
+
+      // 3. Save both original image URL and extracted text to Supabase
+      const { data, error } = await supabase
+        .from("thoughts")
+        .insert([
+          {
+            content: cleanedExtracted,
+            extracted_text: cleanedExtracted,
+            image_url: publicUrl,
+            is_favourite: false,
+          },
+        ])
+        .select()
+        .single();
+
+      if (error) {
+        alert("Database Error: " + error.message);
+      } else if (data) {
+        setThoughts([data, ...thoughts]);
+        setActiveTab("image notes.");
+      }
+    } catch (err) {
+      alert("Could not extract text from this image.");
+    } finally {
+      setIsExtracting(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  // Save extracted text from an image note as its own standalone text card
+  const handleSaveAsSeparateTextNote = async () => {
+    if (!editContent.trim()) return;
+
+    const { data, error } = await supabase
+      .from("thoughts")
+      .insert([{ content: editContent, is_favourite: false }])
+      .select()
+      .single();
+
+    if (!error && data) {
+      setThoughts([data, ...thoughts]);
+      setEditingThought(null);
+      setActiveTab("my garden.");
+    }
+  };
+
+  // Toggle Star / Favourite
   const toggleFavourite = async (e: React.MouseEvent, thought: Thought) => {
     e.stopPropagation();
     const updatedValue = !thought.is_favourite;
@@ -258,7 +401,7 @@ export default function HomePage() {
       .eq("id", thought.id);
   };
 
-  // Delete a thought from Supabase
+  // Delete a thought
   const deleteThought = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     setThoughts(thoughts.filter((t) => t.id !== id));
@@ -272,7 +415,7 @@ export default function HomePage() {
     setEditContent(thought.content);
   };
 
-  // Save Edited Thought to Supabase
+  // Save Edited Thought
   const handleUpdateThought = async () => {
     if (!editingThought || !editContent.trim()) return;
 
@@ -365,10 +508,12 @@ export default function HomePage() {
     );
   };
 
-  const visibleThoughts =
-    activeTab === "favourites."
-      ? thoughts.filter((t) => t.is_favourite)
-      : thoughts;
+  // Filter thoughts per desktop tab
+  const visibleThoughts = thoughts.filter((t) => {
+    if (activeTab === "favourites.") return t.is_favourite;
+    if (activeTab === "image notes.") return Boolean(t.image_url);
+    return true;
+  });
 
   return (
     <main className="relative min-h-screen w-full bg-gradient-to-b from-[#B9D0F6] via-[#D3D8F8] to-[#E5E0FA] flex flex-col justify-between overflow-hidden">
@@ -424,7 +569,17 @@ export default function HomePage() {
 
           {/* Window Body Content */}
           <div className="flex-1 overflow-y-auto px-6 py-6">
-            {isLoading ? (
+            {isExtracting ? (
+              <div className="h-full flex flex-col items-center justify-center text-center gap-2">
+                <span className="text-3xl animate-bounce">🔍</span>
+                <p className="font-mono text-sm font-bold text-[#1F1A17]">
+                  reading words from your screenshot...
+                </p>
+                <p className="text-xs text-[#5C534E]">
+                  saving image & extracting text into image notes
+                </p>
+              </div>
+            ) : isLoading ? (
               <div className="h-full flex items-center justify-center font-mono text-sm text-[#5C534E]">
                 watering your garden...
               </div>
@@ -433,12 +588,16 @@ export default function HomePage() {
                 <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[#1F1A17] mb-2">
                   {activeTab === "favourites."
                     ? "no starred thoughts yet"
+                    : activeTab === "image notes."
+                    ? "no image notes yet"
                     : "welcome to thought garden"}
                 </h1>
                 <p className="text-sm sm:text-base text-[#5C534E] max-w-md">
                   {activeTab === "favourites."
                     ? "click the star on any thought card to keep your favourite blooms here."
-                    : "type a thought below or tap the lotus mic to plant your first seed."}
+                    : activeTab === "image notes."
+                    ? "tap the vine folder icon below to upload a screenshot—we'll keep the image and extract its words automatically."
+                    : "type a thought below, upload a screenshot, or tap the lotus mic."}
                 </p>
               </div>
             ) : (
@@ -449,6 +608,15 @@ export default function HomePage() {
                     onClick={() => openEditModal(thought)}
                     className="bg-white border-2 border-black rounded-xl p-4 shadow-[3px_3px_0px_#000] hover:-translate-y-0.5 transition-transform cursor-pointer flex flex-col justify-between gap-3"
                   >
+                    {thought.image_url && (
+                      <div className="w-full h-32 rounded-lg border-2 border-black overflow-hidden bg-[#F7F3E8]">
+                        <img
+                          src={thought.image_url}
+                          alt="Uploaded screenshot"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
                     <p className="text-sm text-[#1F1A17] whitespace-pre-wrap line-clamp-4 leading-relaxed">
                       {thought.content}
                     </p>
@@ -484,11 +652,22 @@ export default function HomePage() {
             onSubmit={handleSaveThought}
             className="px-4 sm:px-8 pb-5 pt-2 flex justify-center shrink-0"
           >
+            {/* Hidden File Input for Screenshot Upload */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleImageUpload}
+              className="hidden"
+            />
+
             <div className="w-full max-w-xl bg-white border-2 border-black rounded-full px-3 py-2 shadow-[3px_3px_0px_#000] flex items-center gap-2.5">
               <button
                 type="button"
-                title="Upload screenshot or image"
-                className="w-11 h-11 rounded-full border-2 border-black bg-[#EFE6D8] hover:bg-[#E5D7C3] flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isExtracting}
+                title="Upload screenshot & extract text"
+                className="w-11 h-11 rounded-full border-2 border-black bg-[#EFE6D8] hover:bg-[#E5D7C3] flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
               >
                 <FolderVineIcon />
               </button>
@@ -530,42 +709,71 @@ export default function HomePage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] overflow-hidden"
+            className="w-full max-w-lg bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] overflow-hidden max-h-[90vh] flex flex-col"
           >
-            <div className="flex items-center justify-between px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8]">
+            <div className="flex items-center justify-between px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8] shrink-0">
               <span className="font-mono text-xs font-bold text-[#5C534E]">
                 {formatTimestamp(editingThought.created_at)}
               </span>
               <button
                 type="button"
                 onClick={() => setEditingThought(null)}
-                className="font-mono text-sm font-bold hover:text-red-600 cursor-pointer"
+                className="font-mono text-sm font-bold text-[#1F1A17] hover:text-red-600 cursor-pointer"
               >
                 ✕
               </button>
             </div>
-            <div className="p-5 flex flex-col gap-4">
-              <textarea
-                rows={6}
-                value={editContent}
-                onChange={(e) => setEditContent(e.target.value)}
-                className="w-full bg-white border-2 border-black rounded-xl p-3 text-sm text-[#1F1A17] focus:outline-none resize-none leading-relaxed"
-              />
-              <div className="flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setEditingThought(null)}
-                  className="px-4 py-1.5 rounded-full border-2 border-black bg-white font-mono text-xs font-bold hover:bg-gray-100 cursor-pointer"
-                >
-                  cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleUpdateThought}
-                  className="px-4 py-1.5 rounded-full border-2 border-black bg-[#F6C344] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#f0b929] cursor-pointer"
-                >
-                  save changes
-                </button>
+            <div className="p-5 flex flex-col gap-4 overflow-y-auto">
+              {editingThought.image_url && (
+                <div className="w-full max-h-52 rounded-xl border-2 border-black overflow-hidden bg-[#F7F3E8] flex items-center justify-center">
+                  <img
+                    src={editingThought.image_url}
+                    alt="Original screenshot"
+                    className="max-h-52 w-auto object-contain"
+                  />
+                </div>
+              )}
+              <div>
+                {editingThought.image_url && (
+                  <label className="block font-mono text-xs font-bold text-[#5C534E] mb-1.5">
+                    extracted words (editable):
+                  </label>
+                )}
+                <textarea
+                  rows={5}
+                  value={editContent}
+                  onChange={(e) => setEditContent(e.target.value)}
+                  className="w-full bg-white border-2 border-black rounded-xl p-3 text-sm text-[#1F1A17] focus:outline-none resize-none leading-relaxed"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {editingThought.image_url ? (
+                  <button
+                    type="button"
+                    onClick={handleSaveAsSeparateTextNote}
+                    className="px-3 py-1.5 rounded-full border-2 border-black bg-[#E5E0FA] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#D3D8F8] cursor-pointer"
+                  >
+                    + save text as separate note
+                  </button>
+                ) : (
+                  <div />
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingThought(null)}
+                    className="px-4 py-1.5 rounded-full border-2 border-black bg-white text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#F7F3E8] cursor-pointer"
+                  >
+                    cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleUpdateThought}
+                    className="px-4 py-1.5 rounded-full border-2 border-black bg-[#F6C344] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#f0b929] cursor-pointer"
+                  >
+                    save changes
+                  </button>
+                </div>
               </div>
             </div>
           </div>
