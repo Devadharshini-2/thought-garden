@@ -57,3 +57,59 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes firefly-float {
+  0%, 100% {
+    transform: translate(0px, 0px) scale(0.85);
+    opacity: 0.25;
+  }
+  25% {
+    transform: translate(18px, -22px) scale(1.15);
+    opacity: 1;
+  }
+  50% {
+    transform: translate(-12px, -36px) scale(0.95);
+    opacity: 0.65;
+  }
+  75% {
+    transform: translate(22px, -14px) scale(1.2);
+    opacity: 0.95;
+  }
+}
+
+@keyframes rain-fall {
+  0% {
+    transform: translateY(-20px) translateX(0px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(105vh) translateX(-18px);
+    opacity: 0;
+  }
+}
+
+@keyframes star-twinkle {
+  0%, 100% {
+    opacity: 0.2;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+.animate-firefly {
+  animation: firefly-float 7s ease-in-out infinite;
+}
+
+.animate-rain {
+  animation: rain-fall 1.3s linear infinite;
+}
+
+.animate-star {
+  animation: star-twinkle 3.5s ease-in-out infinite;
+}
