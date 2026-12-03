@@ -6,6 +6,7 @@ import {
   deleteThoughtRecord,
   fetchGardenData,
   insertThoughtRecord,
+  setThoughtCollections,
   updateThoughtRecord,
   uploadThoughtImage,
 } from "../services/thoughtService";
@@ -15,6 +16,7 @@ import {
   requestRootConnections,
 } from "../services/aiService";
 import {
+  GardenCategory,
   GardenCollection,
   GatheredSeed,
   normalizeTag,
@@ -24,12 +26,15 @@ import {
 
 interface UseThoughtsParams {
   manualCategory: string;
-  allCategories: GardenCollection[];
-  setSavedCategories: React.Dispatch<React.SetStateAction<GardenCollection[]>>;
+  allCategories: GardenCategory[];
+  savedCollections: GardenCollection[];
+  setSavedCategories: React.Dispatch<React.SetStateAction<GardenCategory[]>>;
+  setSavedCollections: React.Dispatch<React.SetStateAction<GardenCollection[]>>;
   ensureCategoryExists: (name: string, description?: string) => Promise<void>;
+  createCollection: (name: string, description?: string) => Promise<GardenCollection | null>;
   consolidateTagsWithAI: (
     loadedThoughts: Thought[],
-    loadedCols: GardenCollection[]
+    loadedCats: GardenCategory[]
   ) => Promise<void>;
   setActiveTab: React.Dispatch<React.SetStateAction<string>>;
 }
@@ -37,8 +42,11 @@ interface UseThoughtsParams {
 export function useThoughts({
   manualCategory,
   allCategories,
+  savedCollections,
   setSavedCategories,
+  setSavedCollections,
   ensureCategoryExists,
+  createCollection,
   consolidateTagsWithAI,
   setActiveTab,
 }: UseThoughtsParams) {
@@ -61,7 +69,8 @@ export function useThoughts({
 
   const [editingThought, setEditingThought] = useState<Thought | null>(null);
   const [editContent, setEditContent] = useState("");
-  const [editCollection, setEditCollection] = useState("general");
+  const [editCategory, setEditCategory] = useState("general");
+  const [editCollectionIds, setEditCollectionIds] = useState<string[]>([]);
 
   const [pendingDuplicate, setPendingDuplicate] = useState<{
     text: string;
@@ -78,11 +87,16 @@ export function useThoughts({
 
   useEffect(() => {
     const loadGarden = async () => {
-      const { thoughts: thoughtsData, collections: colsData } = await fetchGardenData();
+      const {
+        thoughts: thoughtsData,
+        categories: catsData,
+        collections: colsData,
+      } = await fetchGardenData();
       setThoughts(thoughtsData);
-      setSavedCategories(colsData);
+      setSavedCategories(catsData);
+      setSavedCollections(colsData);
       setIsLoading(false);
-      await consolidateTagsWithAI(thoughtsData, colsData);
+      await consolidateTagsWithAI(thoughtsData, catsData);
     };
     loadGarden();
   }, []);
@@ -153,28 +167,24 @@ export function useThoughts({
     existingPool: Thought[];
     imageUrl?: string;
   }) => {
-    const payload: {
-      content: string;
-      collection: string;
-      is_favourite?: boolean;
-      image_url?: string;
-      extracted_text?: string;
-    } = {
+    const { data, errorMessage } = await insertThoughtRecord({
       content: params.text,
+      categoryName: params.tag,
       is_favourite: false,
-      collection: params.tag,
-    };
-    if (params.imageUrl) {
-      payload.extracted_text = params.text;
-      payload.image_url = params.imageUrl;
-    }
+      image_url: params.imageUrl,
+      extracted_text: params.imageUrl ? params.text : undefined,
+    });
 
-    const { data, errorMessage } = await insertThoughtRecord(payload);
     if (errorMessage) {
       alert("Database Error: " + errorMessage);
       return;
     }
     if (data) {
+      if (data.category) {
+        setSavedCategories((prev) =>
+          prev.some((c) => c.name === data.category!.name) ? prev : [...prev, data.category!]
+        );
+      }
       setThoughts((prev) => [data, ...prev]);
       if (!params.imageUrl) setThoughtText("");
       setRoutingNotice(params.notice);
@@ -343,7 +353,7 @@ export function useThoughts({
     const { data, errorMessage } = await insertThoughtRecord({
       content: editContent,
       is_favourite: false,
-      collection: tag,
+      categoryName: tag,
     });
     if (!errorMessage && data) {
       setThoughts((prev) => [data, ...prev]);
@@ -370,8 +380,24 @@ export function useThoughts({
   const openEditModal = (thought: Thought) => {
     setEditingThought(thought);
     setEditContent(thought.content);
-    setEditCollection(thought.collection || "general");
+    setEditCategory(thought.category?.name || thought.collection || "general");
+    setEditCollectionIds((thought.collections || []).map((c) => c.id));
     setModalConnections([]);
+  };
+
+  const toggleEditCollection = (collectionId: string) => {
+    setEditCollectionIds((prev) =>
+      prev.includes(collectionId)
+        ? prev.filter((id) => id !== collectionId)
+        : [...prev, collectionId]
+    );
+  };
+
+  const handleCreateAndAssignCollection = async (name: string) => {
+    const created = await createCollection(name);
+    if (created) {
+      setEditCollectionIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
+    }
   };
 
   const handleCheckModalConnections = async () => {
@@ -388,19 +414,34 @@ export function useThoughts({
   const handleUpdateThought = async () => {
     if (!editingThought || !editContent.trim()) return;
     const updatedText = editContent;
-    const updatedCollection = normalizeTag(editCollection || "general") || "general";
+    const updatedCategoryName = normalizeTag(editCategory || "general") || "general";
     const idToUpdate = editingThought.id;
-    await ensureCategoryExists(updatedCollection);
+    const selectedIds = [...editCollectionIds];
+
+    await ensureCategoryExists(updatedCategoryName);
+    const resolvedCategory = await updateThoughtRecord(idToUpdate, {
+      content: updatedText,
+      categoryName: updatedCategoryName,
+    });
+    await setThoughtCollections(idToUpdate, selectedIds);
+
+    const assignedCollections = savedCollections.filter((c) => selectedIds.includes(c.id));
+
     setThoughts(
       thoughts.map((t) =>
-        t.id === idToUpdate ? { ...t, content: updatedText, collection: updatedCollection } : t
+        t.id === idToUpdate
+          ? {
+              ...t,
+              content: updatedText,
+              collection: updatedCategoryName,
+              category_id: resolvedCategory?.id ?? t.category_id,
+              category: resolvedCategory ?? { name: updatedCategoryName },
+              collections: assignedCollections,
+            }
+          : t
       )
     );
     setEditingThought(null);
-    await updateThoughtRecord(idToUpdate, {
-      content: updatedText,
-      collection: updatedCollection,
-    });
   };
 
   const handleVoiceInput = () => {
@@ -479,8 +520,11 @@ export function useThoughts({
     setEditingThought,
     editContent,
     setEditContent,
-    editCollection,
-    setEditCollection,
+    editCategory,
+    setEditCategory,
+    editCollectionIds,
+    toggleEditCollection,
+    handleCreateAndAssignCollection,
     pendingDuplicate,
     setPendingDuplicate,
     fileInputRef,

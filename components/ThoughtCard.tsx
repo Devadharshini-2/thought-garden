@@ -18,7 +18,9 @@ export function ThoughtCard({
   onToggleFavourite,
   onDelete,
 }: ThoughtCardProps) {
-  const tagName = normalizeTag(thought.collection || "general") || "general";
+  const categoryName =
+    normalizeTag(thought.category?.name || thought.collection || "general") || "general";
+  const collections = thought.collections || [];
 
   return (
     <div
@@ -37,10 +39,24 @@ export function ThoughtCard({
       <p className="text-sm text-[#1F1A17] whitespace-pre-wrap line-clamp-4 leading-relaxed">
         {thought.content}
       </p>
+
+      {collections.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {collections.map((col) => (
+            <span
+              key={col.id}
+              className="px-2 py-0.5 rounded-full bg-[#E5E0FA] border border-black/30 font-mono text-[10px] font-bold text-[#1F1A17]"
+            >
+              📦 {col.name}
+            </span>
+          ))}
+        </div>
+      )}
+
       <div className="flex items-center justify-between pt-2 border-t border-black/15 text-xs font-mono text-[#5C534E]">
         <div className="flex items-center gap-1.5">
           <span className="px-2 py-0.5 rounded-full bg-[#F7F3E8] border border-black/25 text-[10px] font-bold text-[#1F1A17]">
-            {tagName}
+            {categoryName}
           </span>
           <span className="text-[11px]">
             {formatTimestamp(thought.created_at).split(" • ")[0]}

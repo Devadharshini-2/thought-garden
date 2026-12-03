@@ -14,23 +14,27 @@ import { normalizeTag, Thought } from "../types/garden";
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState("home.");
   const [searchQuery, setSearchQuery] = useState("");
-  const [thoughtsState, setThoughtsState] = useState<Thought[]>([]);
+  const [thoughts, setThoughts] = useState<Thought[]>([]);
 
   const {
+    savedCollections,
     setSavedCategories,
+    setSavedCollections,
     manualCategory,
     setManualCategory,
     activeTagFilter,
     setActiveTagFilter,
+    activeCollectionFilter,
+    setActiveCollectionFilter,
     allCategories,
     gardenTags,
+    gardenCollections,
     ensureCategoryExists,
+    createCollection,
     consolidateTagsWithAI,
-  } = useCategories(thoughtsState, setThoughtsState);
+  } = useCategories(thoughts, setThoughts);
 
   const {
-    thoughts,
-    setThoughts,
     isLoading,
     isSaving,
     setIsSaving,
@@ -52,8 +56,11 @@ export default function HomePage() {
     setEditingThought,
     editContent,
     setEditContent,
-    editCollection,
-    setEditCollection,
+    editCategory,
+    setEditCategory,
+    editCollectionIds,
+    toggleEditCollection,
+    handleCreateAndAssignCollection,
     pendingDuplicate,
     setPendingDuplicate,
     fileInputRef,
@@ -69,25 +76,18 @@ export default function HomePage() {
     handleUpdateThought,
     handleVoiceInput,
   } = useThoughts({
+    thoughts,
+    setThoughts,
     manualCategory,
     allCategories,
+    savedCollections,
     setSavedCategories,
+    setSavedCollections,
     ensureCategoryExists,
+    createCollection,
     consolidateTagsWithAI,
     setActiveTab,
   });
-
-  // Sync category hook's reference whenever thoughts update
-  React.useEffect(() => {
-    setThoughtsState(thoughts);
-  }, [thoughts]);
-
-  // Keep category tag consolidation updates reflected in useThoughts
-  React.useEffect(() => {
-    if (thoughtsState !== thoughts && thoughtsState.length > 0) {
-      setThoughts(thoughtsState);
-    }
-  }, [thoughtsState]);
 
   const gardenScene = GardenBackground({
     isExtracting,
@@ -104,17 +104,26 @@ export default function HomePage() {
   };
 
   const filteredThoughts = thoughts.filter((t) => {
+    const catName =
+      normalizeTag(t.category?.name || t.collection || "general") || "general";
+    const colNames = (t.collections || []).map((c) => c.name.toLowerCase());
     const matchesSearch =
       !searchQuery.trim() ||
       t.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.collection || "").toLowerCase().includes(searchQuery.toLowerCase());
+      catName.includes(searchQuery.toLowerCase()) ||
+      colNames.some((n) => n.includes(searchQuery.toLowerCase()));
+
     if (!matchesSearch) return false;
     if (activeTab === "favourites.") return t.is_favourite;
     if (activeTab === "images.") return Boolean(t.image_url);
     if (activeTab === "garden.") {
       if (t.image_url) return false;
-      if (activeTagFilter !== "all") {
-        return (normalizeTag(t.collection || "general") || "general") === activeTagFilter;
+      if (activeTagFilter !== "all" && catName !== activeTagFilter) return false;
+      if (
+        activeCollectionFilter !== "all" &&
+        !(t.collections || []).some((c) => c.id === activeCollectionFilter)
+      ) {
+        return false;
       }
     }
     return true;
@@ -133,6 +142,7 @@ export default function HomePage() {
           onSelectTab={(tabId) => {
             setActiveTab(tabId);
             setActiveTagFilter("all");
+            setActiveCollectionFilter("all");
             setSearchQuery("");
           }}
         />
@@ -279,7 +289,9 @@ export default function HomePage() {
                         >
                           <div className="flex items-center justify-between">
                             <span className="font-mono text-[10px] font-bold text-[#4E6E49]">
-                              {normalizeTag(rc.thought.collection || "general")}
+                              {normalizeTag(
+                                rc.thought.category?.name || rc.thought.collection || "general"
+                              )}
                             </span>
                             <span className="font-mono text-[10px] text-[#5C534E]">
                               {formatTimestamp(rc.thought.created_at).split(" • ")[0]}
@@ -295,33 +307,73 @@ export default function HomePage() {
                   </div>
                 )}
 
-                {activeTab === "garden." && gardenTags.length > 0 && (
-                  <div className="mb-4 flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTagFilter("all")}
-                      className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                        activeTagFilter === "all"
-                          ? "bg-[#F6C344] text-[#1F1A17]"
-                          : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                      }`}
-                    >
-                      all
-                    </button>
-                    {gardenTags.map(([tagName, count]) => (
-                      <button
-                        key={tagName}
-                        type="button"
-                        onClick={() => setActiveTagFilter(tagName)}
-                        className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                          activeTagFilter === tagName
-                            ? "bg-[#F6C344] text-[#1F1A17]"
-                            : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                        }`}
-                      >
-                        {tagName} ({count})
-                      </button>
-                    ))}
+                {activeTab === "garden." && (gardenTags.length > 0 || gardenCollections.length > 0) && (
+                  <div className="mb-4 flex flex-col gap-2">
+                    {gardenTags.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
+                          categories:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTagFilter("all")}
+                          className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                            activeTagFilter === "all"
+                              ? "bg-[#F6C344] text-[#1F1A17]"
+                              : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                          }`}
+                        >
+                          all
+                        </button>
+                        {gardenTags.map(([tagName, count]) => (
+                          <button
+                            key={tagName}
+                            type="button"
+                            onClick={() => setActiveTagFilter(tagName)}
+                            className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                              activeTagFilter === tagName
+                                ? "bg-[#F6C344] text-[#1F1A17]"
+                                : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                            }`}
+                          >
+                            {tagName} ({count})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {gardenCollections.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
+                          collections:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveCollectionFilter("all")}
+                          className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                            activeCollectionFilter === "all"
+                              ? "bg-[#E5E0FA] text-[#1F1A17]"
+                              : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                          }`}
+                        >
+                          all
+                        </button>
+                        {gardenCollections.map(({ collection, count }) => (
+                          <button
+                            key={collection.id}
+                            type="button"
+                            onClick={() => setActiveCollectionFilter(collection.id)}
+                            className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                              activeCollectionFilter === collection.id
+                                ? "bg-[#E5E0FA] text-[#1F1A17]"
+                                : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                            }`}
+                          >
+                            📦 {collection.name} ({count})
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -357,7 +409,7 @@ export default function HomePage() {
                     </h1>
                     <p className="text-sm text-[#5C534E] max-w-md">
                       {searchQuery
-                        ? "try searching a different word or tag."
+                        ? "try searching a different word, category, or collection."
                         : activeTab === "home."
                         ? "type a thought below, upload an image, or tap the lotus mic."
                         : "head to home to plant a new thought or upload an image."}
@@ -405,8 +457,12 @@ export default function HomePage() {
         editingThought={editingThought}
         editContent={editContent}
         onChangeEditContent={setEditContent}
-        editCollection={editCollection}
-        onChangeEditCollection={setEditCollection}
+        editCategory={editCategory}
+        onChangeEditCategory={setEditCategory}
+        allCollections={savedCollections}
+        selectedCollectionIds={editCollectionIds}
+        onToggleCollection={toggleEditCollection}
+        onCreateCollection={handleCreateAndAssignCollection}
         modalConnections={modalConnections}
         isCheckingModalLinks={isCheckingModalLinks}
         formatTimestamp={formatTimestamp}

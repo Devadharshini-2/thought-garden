@@ -1,3 +1,15 @@
+export interface GardenCategory {
+  id?: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface GardenCollection {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
 export interface Thought {
   id: string;
   content: string;
@@ -6,12 +18,9 @@ export interface Thought {
   image_url?: string | null;
   extracted_text?: string | null;
   collection?: string | null;
-}
-
-export interface GardenCollection {
-  id?: string;
-  name: string;
-  description?: string | null;
+  category_id?: string | null;
+  category?: GardenCategory | null;
+  collections?: GardenCollection[];
 }
 
 export interface GatheredSeed {

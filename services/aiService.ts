@@ -1,4 +1,4 @@
-import { GardenCollection, RootConnection, Thought } from "../types/garden";
+import { GardenCategory, RootConnection, Thought } from "../types/garden";
 
 export interface AutoTagApiResponse {
   tag?: string;
@@ -56,7 +56,7 @@ export async function requestRootConnections(
         archive: archivePool.map((t) => ({
           id: t.id,
           content: t.content,
-          collection: t.collection || "general",
+          collection: t.category?.name || t.collection || "general",
           created_at: t.created_at,
         })),
       }),
@@ -88,7 +88,7 @@ export async function requestGatheredSeeds(
       thoughts: thoughts.map((t) => ({
         id: t.id,
         content: t.content,
-        collection: t.collection || "general",
+        collection: t.category?.name || t.collection || "general",
         created_at: t.created_at,
       })),
     }),
@@ -98,17 +98,17 @@ export async function requestGatheredSeeds(
 }
 
 export function buildCategoryList(
-  savedCategories: GardenCollection[],
+  savedCategories: GardenCategory[],
   thoughts: Thought[]
-): GardenCollection[] {
-  const map = new Map<string, GardenCollection>();
+): GardenCategory[] {
+  const map = new Map<string, GardenCategory>();
   for (const c of savedCategories) {
     const clean = c.name;
     if (clean) map.set(clean, { id: c.id, name: clean, description: c.description || "" });
   }
   for (const t of thoughts) {
-    const clean = t.collection || "general";
-    if (!map.has(clean)) map.set(clean, { name: clean, description: "" });
+    const clean = t.category?.name || t.collection || "general";
+    if (!map.has(clean)) map.set(clean, { id: t.category?.id, name: clean, description: "" });
   }
   return Array.from(map.values());
 }
