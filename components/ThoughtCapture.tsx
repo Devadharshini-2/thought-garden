@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { GardenCollection } from "../types/garden";
+import { GardenCategory } from "../types/garden";
 
 function FolderVineIcon() {
   return (
@@ -52,7 +52,7 @@ interface ThoughtCaptureProps {
   onChangeThoughtText: (value: string) => void;
   manualCategory: string;
   onChangeManualCategory: (value: string) => void;
-  allCategories: GardenCollection[];
+  allCategories: GardenCategory[];
   routingNotice: string | null;
   isSaving: boolean;
   isExtracting: boolean;

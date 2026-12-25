@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { GardenCollection, normalizeTag, RootConnection, Thought } from "../types/garden";
 
 interface ThoughtEditorProps {
+  saving: boolean;
   editingThought: Thought | null;
   editContent: string;
   onChangeEditContent: (value: string) => void;
@@ -24,6 +25,7 @@ interface ThoughtEditorProps {
 }
 
 export function ThoughtEditor({
+  saving,
   editingThought,
   editContent,
   onChangeEditContent,
@@ -66,6 +68,7 @@ export function ThoughtEditor({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        inert={saving}
         className="w-full max-w-lg bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] overflow-hidden max-h-[90vh] flex flex-col"
       >
         <div className="flex items-center justify-between px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8] shrink-0">
@@ -222,7 +225,7 @@ export function ThoughtEditor({
                 onClick={onUpdateThought}
                 className="px-4 py-1.5 rounded-full border-2 border-black bg-[#F6C344] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#f0b929] cursor-pointer"
               >
-                save changes
+                {saving ? "saving..." : "save changes"}
               </button>
             </div>
           </div>

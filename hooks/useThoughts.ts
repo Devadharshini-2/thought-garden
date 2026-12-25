@@ -1,507 +1,378 @@
 "use client";
 
+import { useVoice } from "./useVoice";
 import { useEffect, useRef, useState } from "react";
-import { createWorker, PSM } from "tesseract.js";
+import { extract, upload, removeImage, signImages } from "../services/images";
 import {
   deleteThoughtRecord,
   fetchGardenData,
   insertThoughtRecord,
-  setThoughtCollections,
-  updateThoughtRecord,
-  uploadThoughtImage,
+  saveEdit,
+  patchThought,
 } from "../services/thoughtService";
-import {
-  requestAutoTag,
-  requestGatheredSeeds,
-  requestRootConnections,
-} from "../services/aiService";
+import { organize, indexNote } from "../services/aiService";
 import {
   GardenCategory,
   GardenCollection,
-  GatheredSeed,
   normalizeTag,
   RootConnection,
   Thought,
 } from "../types/garden";
 
 interface UseThoughtsParams {
+  thoughts: Thought[];
+  setThoughts: React.Dispatch<React.SetStateAction<Thought[]>>;
   manualCategory: string;
   allCategories: GardenCategory[];
   savedCollections: GardenCollection[];
   setSavedCategories: React.Dispatch<React.SetStateAction<GardenCategory[]>>;
   setSavedCollections: React.Dispatch<React.SetStateAction<GardenCollection[]>>;
-  ensureCategoryExists: (name: string, description?: string) => Promise<void>;
-  createCollection: (name: string, description?: string) => Promise<GardenCollection | null>;
-  consolidateTagsWithAI: (
-    loadedThoughts: Thought[],
-    loadedCats: GardenCategory[]
-  ) => Promise<void>;
+  createCollection: (
+    name: string,
+    description?: string,
+  ) => Promise<GardenCollection | null>;
   setActiveTab: React.Dispatch<React.SetStateAction<string>>;
 }
 
 export function useThoughts({
+  thoughts,
+  setThoughts,
   manualCategory,
   allCategories,
   savedCollections,
   setSavedCategories,
   setSavedCollections,
-  ensureCategoryExists,
   createCollection,
-  consolidateTagsWithAI,
   setActiveTab,
 }: UseThoughtsParams) {
-  const [thoughts, setThoughts] = useState<Thought[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [thoughtText, setThoughtText] = useState("");
   const [routingNotice, setRoutingNotice] = useState<string | null>(null);
-  const [isListening, setIsListening] = useState(false);
+  const { isListening, handleVoiceInput } = useVoice(setThoughtText);
 
   const [rootConnections, setRootConnections] = useState<RootConnection[]>([]);
-  const [modalConnections, setModalConnections] = useState<RootConnection[]>([]);
+  const [modalConnections, setModalConnections] = useState<RootConnection[]>(
+    [],
+  );
   const [isCheckingModalLinks, setIsCheckingModalLinks] = useState(false);
-
-  const [wbTopic, setWbTopic] = useState("");
-  const [wbGathered, setWbGathered] = useState<GatheredSeed[]>([]);
-  const [wbHasSearched, setWbHasSearched] = useState(false);
-  const [isGathering, setIsGathering] = useState(false);
 
   const [editingThought, setEditingThought] = useState<Thought | null>(null);
   const [editContent, setEditContent] = useState("");
   const [editCategory, setEditCategory] = useState("general");
   const [editCollectionIds, setEditCollectionIds] = useState<string[]>([]);
 
-  const [pendingDuplicate, setPendingDuplicate] = useState<{
-    text: string;
-    tag: string;
-    notice: string;
-    reason: string;
-    matchedThought?: Thought;
-    imageUrl?: string;
-    existingPool: Thought[];
-  } | null>(null);
-
-  const recognitionRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const loadGarden = async () => {
       const {
         thoughts: thoughtsData,
         categories: catsData,
         collections: colsData,
       } = await fetchGardenData();
+      if (cancelled) return;
       setThoughts(thoughtsData);
       setSavedCategories(catsData);
       setSavedCollections(colsData);
       setIsLoading(false);
-      await consolidateTagsWithAI(thoughtsData, catsData);
-    };
-    loadGarden();
-  }, []);
-
-  const fetchRootConnections = async (
-    seedText: string,
-    archivePool: Thought[]
-  ): Promise<RootConnection[]> => {
-    const byId = new Map(archivePool.map((t) => [String(t.id).trim(), t]));
-    return requestRootConnections(seedText, archivePool, byId);
-  };
-
-  const resolveCategory = async (
-    content: string
-  ): Promise<{
-    tag: string;
-    notice: string;
-    isDuplicate: boolean;
-    duplicateReason: string;
-    matchedThought?: Thought;
-  }> => {
-    if (manualCategory !== "auto") {
-      const cleanManual = normalizeTag(manualCategory) || "general";
-      return {
-        tag: cleanManual,
-        notice: `Saved to ${cleanManual}`,
-        isDuplicate: false,
-        duplicateReason: "",
-      };
-    }
-    try {
-      const json = await requestAutoTag({
-        content,
-        existingCategories: allCategories.map((c) => ({
-          name: c.name,
-          description: c.description || "",
-        })),
-        existingThoughts: thoughts.map((t) => ({
-          id: t.id,
-          content: t.content,
-        })),
-      });
-      if (!json) {
-        return { tag: "general", notice: "Saved to general", isDuplicate: false, duplicateReason: "" };
+      for (const t of thoughtsData
+        .filter((t) => !t.indexed && !t.merged_into)
+        .slice(0, 10)) {
+        if (cancelled || !(await indexNote(t))) break;
       }
-      const tag = normalizeTag(json.tag || "") || "general";
-      if (json.isNew) await ensureCategoryExists(tag);
-      const matchedThought = json.duplicate?.matchedId
-        ? thoughts.find((t) => String(t.id) === String(json.duplicate?.matchedId))
-        : undefined;
-
-      return {
-        tag,
-        notice: json.reason ? `${json.reason} (${tag})` : `Routed to ${tag}`,
-        isDuplicate: Boolean(json.duplicate?.isDuplicate),
-        duplicateReason: json.duplicate?.reason || "Similar note already exists",
-        matchedThought,
-      };
-    } catch {
-      return { tag: "general", notice: "Saved to general", isDuplicate: false, duplicateReason: "" };
-    }
-  };
-
-  const commitThoughtToGarden = async (params: {
-    text: string;
-    tag: string;
-    notice: string;
-    existingPool: Thought[];
-    imageUrl?: string;
-  }) => {
-    const { data, errorMessage } = await insertThoughtRecord({
-      content: params.text,
-      categoryName: params.tag,
-      is_favourite: false,
-      image_url: params.imageUrl,
-      extracted_text: params.imageUrl ? params.text : undefined,
+    };
+    loadGarden().catch(() => {
+      if (cancelled) return;
+      setIsLoading(false);
+      alert("Could not load garden. Check your connection and reload.");
     });
+    return () => {
+      cancelled = true;
+    };
+  }, [setThoughts, setSavedCategories, setSavedCollections]);
 
-    if (errorMessage) {
-      alert("Database Error: " + errorMessage);
+  const busy = useRef(false);
+  async function perform(action: () => Promise<void>) {
+    if (busy.current || isLoading) {
+      alert("Please wait for the current operation.");
       return;
     }
-    if (data) {
-      if (data.category) {
-        setSavedCategories((prev) =>
-          prev.some((c) => c.name === data.category!.name) ? prev : [...prev, data.category!]
-        );
-      }
-      setThoughts((prev) => [data, ...prev]);
-      if (!params.imageUrl) setThoughtText("");
-      setRoutingNotice(params.notice);
-      setTimeout(() => setRoutingNotice(null), 4500);
-      if (params.imageUrl) setActiveTab("images.");
-      setRootConnections(await fetchRootConnections(params.text, params.existingPool));
-    }
-  };
-
-  const handleSaveThought = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!thoughtText.trim() || isSaving) return;
-    const textToSave = thoughtText.trim();
-    const existingPool = [...thoughts];
+    busy.current = true;
     setIsSaving(true);
     try {
-      const { tag, notice, isDuplicate, duplicateReason, matchedThought } =
-        await resolveCategory(textToSave);
-
-      if (isDuplicate) {
-        setPendingDuplicate({
-          text: textToSave,
-          tag,
-          notice,
-          reason: duplicateReason,
-          matchedThought,
-          existingPool,
-        });
-        return;
-      }
-
-      await commitThoughtToGarden({ text: textToSave, tag, notice, existingPool });
+      await action();
+    } catch {
+      alert("Could not save changes. Check your connection and try again.");
     } finally {
+      busy.current = false;
       setIsSaving(false);
     }
-  };
+  }
 
-  const preprocessImageForOCR = (file: File): Promise<string> => {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const scale = 2;
-        canvas.width = img.width * scale;
-        canvas.height = img.height * scale;
-        const ctx = canvas.getContext("2d")!;
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const data = imageData.data;
-        let totalBrightness = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          totalBrightness += (data[i] + data[i + 1] + data[i + 2]) / 3;
-        }
-        const isDarkTheme = totalBrightness / (data.length / 4) < 128;
-
-        for (let i = 0; i < data.length; i += 4) {
-          const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-          const val = isDarkTheme ? (gray > 145 ? 0 : 255) : gray < 140 ? 0 : 255;
-          data[i] = val;
-          data[i + 1] = val;
-          data[i + 2] = val;
-        }
-        ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL("image/png"));
-      };
-      img.src = URL.createObjectURL(file);
-    });
-  };
-
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const existingPool = [...thoughts];
-    setIsExtracting(true);
-    try {
-      const { publicUrl, errorMessage } = await uploadThoughtImage(file);
-      if (errorMessage || !publicUrl) {
-        alert("Image Upload Error: " + (errorMessage || "Upload failed"));
-        return;
-      }
-
-      const processedDataUrl = await preprocessImageForOCR(file);
-      const worker = await createWorker("eng");
-      await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
-      const ret = await worker.recognize(processedDataUrl);
-      await worker.terminate();
-
-      const cleanedExtracted =
-        ret.data.text
-          .split("\n")
-          .map((line) => line.trim())
-          .filter((line) => line.replace(/[^a-zA-Z0-9]/g, "").length >= 3)
-          .join("\n") || "(No readable text detected in this image)";
-
-      const { tag, notice, isDuplicate, duplicateReason, matchedThought } =
-        await resolveCategory(cleanedExtracted);
-
-      if (isDuplicate) {
-        setPendingDuplicate({
-          text: cleanedExtracted,
-          tag,
-          notice,
-          reason: duplicateReason,
-          matchedThought,
-          imageUrl: publicUrl,
-          existingPool,
-        });
-        return;
-      }
-
-      await commitThoughtToGarden({
-        text: cleanedExtracted,
-        tag,
-        notice,
-        existingPool,
-        imageUrl: publicUrl,
-      });
-    } catch {
-      alert("Could not extract text from this image.");
-    } finally {
-      setIsExtracting(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
-
-  const handleGatherSeeds = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!wbTopic.trim() || isGathering) return;
-    setIsGathering(true);
-    setWbHasSearched(true);
-
-    const controller = new AbortController();
-    const clientTimer = setTimeout(() => controller.abort(), 12000);
-
-    try {
-      const matchList = await requestGatheredSeeds(
-        wbTopic.trim(),
-        thoughts,
-        controller.signal
-      );
-      const byId = new Map(thoughts.map((t) => [String(t.id).trim(), t]));
-      const gathered: GatheredSeed[] = [];
-      for (const m of matchList) {
-        const found = byId.get(String(m.id).trim());
-        if (found) {
-          gathered.push({
-            thought: found,
-            relevance: m.relevance || "Related by meaning.",
-            selected: true,
-          });
-        }
-      }
-      setWbGathered(gathered);
-    } catch {
-      setWbGathered([]);
-    } finally {
-      clearTimeout(clientTimer);
-      setIsGathering(false);
-    }
-  };
-
-  const handleSaveAsSeparateTextNote = async () => {
-    if (!editContent.trim()) return;
-    const { tag } = await resolveCategory(editContent);
+  async function plant(
+    content: string,
+    categoryName = manualCategory,
+    image?: string,
+  ) {
+    const info = await organize(content, thoughts, allCategories, "", !!image);
     const { data, errorMessage } = await insertThoughtRecord({
-      content: editContent,
-      is_favourite: false,
-      categoryName: tag,
+      content,
+      categoryName:
+        categoryName === "auto" ? info.tag || "general" : categoryName,
+      roots: info.roots,
+      merged_into: info.merged_into,
+      image_url: image,
+      extracted_text: image ? content : undefined,
     });
-    if (!errorMessage && data) {
-      setThoughts((prev) => [data, ...prev]);
+    if (!data) throw new Error(errorMessage);
+    if (image) await signImages([data]);
+    setThoughts((prev) => [data, ...prev]);
+    if (!data.merged_into) void indexNote(data, info.vec);
+    setRootConnections(resolveRoots(data));
+    setRoutingNotice(
+      data.merged_into
+        ? "Merged · restore under merged originals"
+        : "Saved to " + data.collection,
+    );
+    setTimeout(() => setRoutingNotice(null), 4500);
+  }
+
+  function resolveRoots(note: Thought): RootConnection[] {
+    return (note.roots ?? []).flatMap((r) => {
+      const thought = thoughts.find(
+        (t) => t.id === r.id && !t.merged_into && t.revision === r.revision,
+      );
+      return thought ? [{ thought, linkReason: r.reason }] : [];
+    });
+  }
+  async function handleCheckModalConnections() {
+    if (!editingThought || isCheckingModalLinks) return;
+    if (
+      editContent === editingThought.content &&
+      resolveRoots(editingThought).length
+    ) {
+      setModalConnections(resolveRoots(editingThought));
+      return;
+    }
+    setIsCheckingModalLinks(true);
+    try {
+      const info = await organize(
+        editContent,
+        thoughts,
+        allCategories,
+        editingThought.id,
+        true,
+      );
+      const links = resolveRoots({ ...editingThought, roots: info.roots });
+      setModalConnections(links);
+      if (!links.length)
+        alert("No strong connections found or AI unavailable.");
+      else if (editContent === editingThought.content) {
+        await patchThought(editingThought.id, { roots: info.roots });
+        setThoughts((prev) =>
+          prev.map((t) =>
+            t.id === editingThought.id ? { ...t, roots: info.roots } : t,
+          ),
+        );
+      }
+    } catch {
+      alert("Could not store connections.");
+    } finally {
+      setIsCheckingModalLinks(false);
+    }
+  }
+  function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (
+      !/^image\/(jpeg|png|webp|bmp)$/.test(file.type) ||
+      file.size > 10 * 1024 * 1024
+    )
+      return alert("Choose a PNG, JPEG, BMP or WebP under 10 MB.");
+    return perform(async () => {
+      setIsExtracting(true);
+      try {
+        const text = await extract(file).catch(() => "");
+        if (
+          !text &&
+          !confirm(
+            "No readable text. Save the original image and add text in the editor?",
+          )
+        )
+          return;
+        const path = await upload(file);
+        try {
+          await plant(
+            text || "Image without readable text",
+            manualCategory,
+            path,
+          );
+        } catch (error) {
+          await removeImage(path);
+          throw error;
+        }
+        setActiveTab("images.");
+      } finally {
+        setIsExtracting(false);
+      }
+    });
+  }
+  function undoMerge(id: string) {
+    return perform(async () => {
+      await patchThought(id, { merged_into: null });
+      const original = thoughts.find((t) => t.id === id);
+      if (original && !original.indexed) void indexNote(original);
+      setThoughts((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, merged_into: null } : t)),
+      );
+    });
+  }
+  function saveGenerated(text: string) {
+    return perform(async () => {
+      await plant(text, "auto");
+      setActiveTab("home.");
+    });
+  }
+  function handleSaveThought(e: React.FormEvent) {
+    e.preventDefault();
+    if (thoughtText.trim())
+      return perform(async () => {
+        await plant(thoughtText.trim());
+        setThoughtText((prev) => (prev === thoughtText ? "" : prev));
+      });
+  }
+
+  function handleSaveAsSeparateTextNote() {
+    return perform(async () => {
+      if (!editContent.trim()) return;
+      await plant(editContent.trim(), "auto");
       setEditingThought(null);
       setActiveTab("garden.");
-    }
-  };
+    });
+  }
 
-  const toggleFavourite = async (e: React.MouseEvent, thought: Thought) => {
+  function toggleFavourite(e: React.MouseEvent, thought: Thought) {
     e.stopPropagation();
-    const updatedValue = !thought.is_favourite;
-    setThoughts(
-      thoughts.map((t) => (t.id === thought.id ? { ...t, is_favourite: updatedValue } : t))
-    );
-    await updateThoughtRecord(thought.id, { is_favourite: updatedValue });
-  };
+    return perform(async () => {
+      const change = { is_favourite: !thought.is_favourite };
+      await patchThought(thought.id, change);
+      setThoughts((prev) =>
+        prev.map((t) => (t.id === thought.id ? { ...t, ...change } : t)),
+      );
+    });
+  }
 
-  const deleteThought = async (e: React.MouseEvent, id: string) => {
+  function deleteThought(e: React.MouseEvent, id: string) {
     e.stopPropagation();
-    setThoughts(thoughts.filter((t) => t.id !== id));
-    await deleteThoughtRecord(id);
-  };
+    return perform(async () => {
+      await deleteThoughtRecord(id);
+      setThoughts((prev) =>
+        prev
+          .filter((t) => t.id !== id)
+          .map((t) =>
+            t.merged_into === String(id) ? { ...t, merged_into: null } : t,
+          ),
+      );
+      setRootConnections([]);
+      const path = thoughts.find((t) => t.id === id)?.image_path;
+      if (path && !thoughts.some((t) => t.id !== id && t.image_path === path))
+        await removeImage(path);
+    });
+  }
 
   const openEditModal = (thought: Thought) => {
     setEditingThought(thought);
     setEditContent(thought.content);
     setEditCategory(thought.category?.name || thought.collection || "general");
     setEditCollectionIds((thought.collections || []).map((c) => c.id));
-    setModalConnections([]);
+    setModalConnections(resolveRoots(thought));
   };
 
   const toggleEditCollection = (collectionId: string) => {
     setEditCollectionIds((prev) =>
       prev.includes(collectionId)
         ? prev.filter((id) => id !== collectionId)
-        : [...prev, collectionId]
+        : [...prev, collectionId],
     );
   };
 
   const handleCreateAndAssignCollection = async (name: string) => {
-    const created = await createCollection(name);
-    if (created) {
-      setEditCollectionIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
-    }
-  };
-
-  const handleCheckModalConnections = async () => {
-    if (!editingThought || isCheckingModalLinks) return;
-    setIsCheckingModalLinks(true);
-    try {
-      const otherThoughts = thoughts.filter((t) => t.id !== editingThought.id);
-      setModalConnections(await fetchRootConnections(editContent, otherThoughts));
-    } finally {
-      setIsCheckingModalLinks(false);
-    }
-  };
-
-  const handleUpdateThought = async () => {
-    if (!editingThought || !editContent.trim()) return;
-    const updatedText = editContent;
-    const updatedCategoryName = normalizeTag(editCategory || "general") || "general";
-    const idToUpdate = editingThought.id;
-    const selectedIds = [...editCollectionIds];
-
-    await ensureCategoryExists(updatedCategoryName);
-    const resolvedCategory = await updateThoughtRecord(idToUpdate, {
-      content: updatedText,
-      categoryName: updatedCategoryName,
+    const created = await createCollection(name).catch(() => {
+      alert("Could not create collection.");
+      return null;
     });
-    await setThoughtCollections(idToUpdate, selectedIds);
-
-    const assignedCollections = savedCollections.filter((c) => selectedIds.includes(c.id));
-
-    setThoughts(
-      thoughts.map((t) =>
-        t.id === idToUpdate
-          ? {
-              ...t,
-              content: updatedText,
-              collection: updatedCategoryName,
-              category_id: resolvedCategory?.id ?? t.category_id,
-              category: resolvedCategory ?? { name: updatedCategoryName },
-              collections: assignedCollections,
-            }
-          : t
-      )
-    );
-    setEditingThought(null);
+    if (created) {
+      setEditCollectionIds((prev) =>
+        prev.includes(created.id) ? prev : [...prev, created.id],
+      );
+    }
   };
 
-  const handleVoiceInput = () => {
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-      return;
-    }
-    const SpeechRecognition =
-      (
-        window as unknown as {
-          SpeechRecognition?: new () => any;
-          webkitSpeechRecognition?: new () => any;
+  function handleUpdateThought() {
+    if (!editingThought || !editContent.trim()) return;
+    return perform(async () => {
+      const changed = editingThought.content !== editContent;
+      const info = changed
+        ? await organize(
+            editContent,
+            thoughts,
+            allCategories,
+            editingThought.id,
+            !!editingThought.image_url,
+          )
+        : null;
+      const auto =
+        info?.tag && editCategory === editingThought.collection
+          ? info.tag
+          : editCategory;
+      const updated = await saveEdit(
+        { ...editingThought, content: editContent },
+        normalizeTag(auto) || "general",
+        editCollectionIds,
+      );
+      if (info) {
+        updated.revision++;
+        updated.indexed = false;
+        updated.roots = info.roots;
+        updated.merged_into = info.merged_into;
+        try {
+          await patchThought(updated.id, {
+            roots: info.roots,
+            merged_into: info.merged_into,
+          });
+        } catch {
+          updated.roots = null;
+          updated.merged_into = null;
+          alert("Saved text, but not AI metadata.");
         }
-      ).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      alert("Voice typing works best in Chrome or Edge!");
-      return;
-    }
-    const recognition = new SpeechRecognition();
-    recognitionRef.current = recognition;
-    recognition.lang = "en-US";
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    recognition.onstart = () => setIsListening(true);
-    recognition.onend = () => {
-      setIsListening(false);
-      recognitionRef.current = null;
-    };
-    recognition.onerror = () => {
-      setIsListening(false);
-      recognitionRef.current = null;
-    };
-    recognition.onresult = (event: any) => {
-      let finalTranscript = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) finalTranscript += event.results[i][0].transcript;
+        void indexNote(updated, info.vec);
+        setRootConnections(resolveRoots(updated));
       }
-      let cleaned = finalTranscript.trim();
-      if (cleaned) {
-        cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-        if (!/[.!?]$/.test(cleaned)) {
-          const questionPattern =
-            /^(what|why|how|when|where|who|whom|whose|which|is|are|am|was|were|can|could|do|does|did|will|would|shall|should|have|has|had)\b/i;
-          cleaned += questionPattern.test(cleaned) ? "?" : ".";
-        }
-        setThoughtText((prev) => (prev ? `${prev} ${cleaned}` : cleaned));
-      }
-    };
-    recognition.start();
-  };
+      updated.collections = savedCollections.filter((c) =>
+        editCollectionIds.includes(c.id),
+      );
+      setThoughts((prev) =>
+        prev.map((t) =>
+          t.id === updated.id
+            ? updated
+            : changed && t.merged_into === String(updated.id)
+              ? { ...t, merged_into: null }
+              : t,
+        ),
+      );
+      setEditingThought(null);
+    });
+  }
 
   return {
-    thoughts,
-    setThoughts,
+    undoMerge,
+    saveGenerated,
     isLoading,
     isSaving,
-    setIsSaving,
     isExtracting,
     thoughtText,
     setThoughtText,
@@ -511,11 +382,7 @@ export function useThoughts({
     setRootConnections,
     modalConnections,
     isCheckingModalLinks,
-    wbTopic,
-    setWbTopic,
-    wbGathered,
-    wbHasSearched,
-    isGathering,
+
     editingThought,
     setEditingThought,
     editContent,
@@ -525,13 +392,10 @@ export function useThoughts({
     editCollectionIds,
     toggleEditCollection,
     handleCreateAndAssignCollection,
-    pendingDuplicate,
-    setPendingDuplicate,
     fileInputRef,
-    commitThoughtToGarden,
     handleSaveThought,
     handleImageUpload,
-    handleGatherSeeds,
+
     handleSaveAsSeparateTextNote,
     toggleFavourite,
     deleteThought,

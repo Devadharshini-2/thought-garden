@@ -11,6 +11,12 @@ export interface GardenCollection {
 }
 
 export interface Thought {
+  revision: number;
+  indexed?: boolean;
+  merged_into?: string | null;
+  roots?: { id: string; reason: string; revision: number }[] | null;
+  image_path?: string;
+
   id: string;
   content: string;
   created_at: string;
@@ -21,12 +27,6 @@ export interface Thought {
   category_id?: string | null;
   category?: GardenCategory | null;
   collections?: GardenCollection[];
-}
-
-export interface GatheredSeed {
-  thought: Thought;
-  relevance: string;
-  selected: boolean;
 }
 
 export interface RootConnection {

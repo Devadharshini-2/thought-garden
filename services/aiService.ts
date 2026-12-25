@@ -1,114 +1,181 @@
-import { GardenCategory, RootConnection, Thought } from "../types/garden";
+import { supabase } from "../lib/supabase";
+import {
+  normalizeTag,
+  type Thought,
+  type GardenCategory,
+} from "../types/garden";
+import { duplicate, localMatches, words } from "./discovery";
 
-export interface AutoTagApiResponse {
-  tag?: string;
-  isNew?: boolean;
-  reason?: string;
-  duplicate?: {
-    isDuplicate?: boolean;
-    matchedId?: string;
-    reason?: string;
-  };
-}
-
-export async function requestAutoTag(params: {
-  content: string;
-  existingCategories: Array<{ name: string; description: string }>;
-  existingThoughts: Array<{ id: string; content: string }>;
-}): Promise<AutoTagApiResponse | null> {
-  const res = await fetch("/api/auto-tag", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) return null;
-  return res.json();
-}
-
-export async function requestTagConsolidation(
-  existingCategories: Array<{ name: string }>
-): Promise<Record<string, string>> {
-  const res = await fetch("/api/auto-tag", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      consolidateOnly: true,
-      existingCategories,
-    }),
-  });
-  if (!res.ok) return {};
-  const data = await res.json();
-  return data.renames || {};
-}
-
-export async function requestRootConnections(
-  seedText: string,
-  archivePool: Thought[],
-  byId: Map<string, Thought>
-): Promise<RootConnection[]> {
-  if (!seedText.trim() || archivePool.length === 0) return [];
+async function ask(action: string, input: unknown) {
   try {
-    const res = await fetch("/api/connections", {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) return null;
+    const response = await fetch("/api/garden", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        seedText,
-        archive: archivePool.map((t) => ({
-          id: t.id,
-          content: t.content,
-          collection: t.category?.name || t.collection || "general",
-          created_at: t.created_at,
-        })),
-      }),
+      signal: AbortSignal.timeout(12500),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + data.session.access_token,
+      },
+      body: JSON.stringify({ action, input }),
     });
-    if (!res.ok) return [];
-    const json = await res.json();
-    return (json.connections || [])
-      .map((item: { id: string; linkReason: string }) => {
-        const found = byId.get(String(item.id).trim());
-        return found ? { thought: found, linkReason: item.linkReason } : null;
-      })
-      .filter(Boolean) as RootConnection[];
+    return response.ok ? await response.json() : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-export async function requestGatheredSeeds(
+function sources(notes: Thought[]) {
+  return notes.slice(0, 8).map((t, i) => ({
+    number: i + 1,
+    id: String(t.id),
+    content: words(t).slice(0, 1300),
+    category: t.collection,
+    date: t.created_at,
+  }));
+}
+export async function generate(
+  action: "synthesis" | "crossover",
   topic: string,
-  thoughts: Thought[],
-  signal?: AbortSignal
-): Promise<Array<{ id: string; relevance: string }>> {
-  const res = await fetch("/api/workbench", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    signal,
-    body: JSON.stringify({
-      topic,
-      thoughts: thoughts.map((t) => ({
-        id: t.id,
-        content: t.content,
-        collection: t.category?.name || t.collection || "general",
-        created_at: t.created_at,
-      })),
-    }),
+  notes: Thought[],
+) {
+  if (!notes.length) return "";
+  const result = await ask(action, {
+    topic: topic.slice(0, 600),
+    sources: sources(notes),
   });
-  const json = await res.json();
-  return json.matches || [];
+  return typeof result?.text === "string"
+    ? result.text.trim().slice(0, 1500)
+    : "";
 }
-
-export function buildCategoryList(
-  savedCategories: GardenCategory[],
-  thoughts: Thought[]
-): GardenCategory[] {
-  const map = new Map<string, GardenCategory>();
-  for (const c of savedCategories) {
-    const clean = c.name;
-    if (clean) map.set(clean, { id: c.id, name: clean, description: c.description || "" });
+async function nearest(vec: number[] | null, skip = "") {
+  const scores = new Map<string, number>();
+  if (vec) {
+    const { data } = await supabase.rpc("garden_match", {
+      vec,
+      skip_id: String(skip),
+    });
+    for (const row of data ?? []) scores.set(row.id, row.score);
   }
-  for (const t of thoughts) {
-    const clean = t.category?.name || t.collection || "general";
-    if (!map.has(clean)) map.set(clean, { id: t.category?.id, name: clean, description: "" });
+  return scores;
+}
+export async function indexNote(t: Thought, vec?: number[] | null) {
+  if (t.indexed) return true;
+  const embedding =
+    vec === undefined ? await ask("embed", words(t).slice(0, 5000)) : vec;
+  if (!embedding) return false;
+  const { error } = await supabase.rpc("garden_index", {
+    seed: String(t.id),
+    original: t.content,
+    vec: embedding,
+  });
+  return !error;
+}
+export async function organize(
+  content: string,
+  pool: Thought[],
+  categories: GardenCategory[],
+  skip = "",
+  image = false,
+) {
+  const unchanged = pool.find(
+    (t) =>
+      t.content === content &&
+      (!t.extracted_text || t.extracted_text === content),
+  );
+  if (
+    unchanged &&
+    !unchanged.image_url &&
+    !unchanged.merged_into &&
+    unchanged.id !== skip &&
+    !image
+  ) {
+    return {
+      tag: unchanged.collection || "general",
+      vec: null,
+      roots: [],
+      merged_into: String(unchanged.id),
+    };
   }
-  return Array.from(map.values());
+  let vec: number[] | null = null;
+  if (unchanged) {
+    const { data } = await supabase
+      .from("garden_vectors")
+      .select("embedding")
+      .eq("seed", String(unchanged.id))
+      .maybeSingle();
+    if (data?.embedding)
+      vec =
+        typeof data.embedding === "string"
+          ? JSON.parse(data.embedding)
+          : data.embedding;
+  }
+  vec ??= await ask("embed", content.slice(0, 5000));
+  const scores = await nearest(vec, skip);
+  const candidates = pool.filter((t) => !t.merged_into && t.id !== skip);
+  const related = candidates
+    .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.67)
+    .sort((a, b) => scores.get(String(b.id))! - scores.get(String(a.id))!)
+    .slice(0, 6);
+  const result = await ask("organize", {
+    content: content.slice(0, 5000),
+    categories: categories.slice(0, 100).map((c) => c.name),
+    sources: sources(related),
+  });
+  const tag = typeof result?.tag === "string" ? normalizeTag(result.tag) : "";
+  const roots: NonNullable<Thought["roots"]> = [];
+  for (const item of Array.isArray(result?.links) ? result.links : []) {
+    const target = related.find((t) => String(t.id) === String(item?.id));
+    if (
+      target &&
+      String(target.id) !== String(result?.duplicate) &&
+      typeof item.reason === "string" &&
+      item.reason.trim() &&
+      !roots.some((r) => r.id === target.id) &&
+      roots.length < 2
+    )
+      roots.push({
+        id: target.id,
+        reason: item.reason.slice(0, 250),
+        revision: target.revision,
+      });
+  }
+  const match = image
+    ? undefined
+    : duplicate(
+        content,
+        candidates,
+        scores,
+        related.some((t) => String(t.id) === result?.duplicate)
+          ? result.duplicate
+          : null,
+      );
+  return { tag, vec, roots, merged_into: match ? String(match.id) : null };
+}
+export async function search(query: string, pool: Thought[]) {
+  const local = localMatches(query, pool);
+  const dated = /\blast month\b/i.test(query);
+  const scores = dated
+    ? new Map<string, number>()
+    : await nearest(await ask("embed", query.slice(0, 600)));
+  const ranked = pool
+    .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.64)
+    .sort((a, b) => scores.get(String(b.id))! - scores.get(String(a.id))!);
+  const candidates = [...new Set([...local, ...ranked])].slice(0, 8);
+  if (!candidates.length) return { matches: local, answer: "" };
+  const result = await ask("answer", {
+    topic: query.slice(0, 600),
+    sources: sources(candidates),
+  });
+  const selected = candidates.filter((t) =>
+    Array.isArray(result?.ids)
+      ? result.ids.includes(String(t.id))
+      : (scores.get(String(t.id)) ?? 0) >= 0.76,
+  );
+  const matches = [...new Set([...local, ...selected])];
+  const answer =
+    selected.length && typeof result?.text === "string"
+      ? result.text.slice(0, 1000)
+      : "";
+  return { matches, answer };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { ExploreWorkbench } from "../components/ExploreWorkbench";
 import { GardenBackground } from "../components/GardenBackground";
 import { Navigation } from "../components/Navigation";
@@ -11,10 +11,25 @@ import { useCategories } from "../hooks/useCategories";
 import { useThoughts } from "../hooks/useThoughts";
 import { normalizeTag, Thought } from "../types/garden";
 
+import { Recommendations } from "../components/Recommendations";
+import { useSearch } from "../hooks/useSearch";
+import { Owner } from "../components/Owner";
 export default function HomePage() {
+  return (
+    <Owner>
+      <Garden />
+    </Owner>
+  );
+}
+function Garden() {
   const [activeTab, setActiveTab] = useState("home.");
   const [searchQuery, setSearchQuery] = useState("");
-  const [thoughts, setThoughts] = useState<Thought[]>([]);
+  const [archive, setThoughts] = useState<Thought[]>([]);
+  const thoughts = useMemo(
+    () => archive.filter((t) => !t.merged_into),
+    [archive],
+  );
+  const merged = archive.filter((t) => t.merged_into);
 
   const {
     savedCollections,
@@ -29,15 +44,12 @@ export default function HomePage() {
     allCategories,
     gardenTags,
     gardenCollections,
-    ensureCategoryExists,
     createCollection,
-    consolidateTagsWithAI,
-  } = useCategories(thoughts, setThoughts);
+  } = useCategories(thoughts);
 
   const {
     isLoading,
     isSaving,
-    setIsSaving,
     isExtracting,
     thoughtText,
     setThoughtText,
@@ -47,11 +59,8 @@ export default function HomePage() {
     setRootConnections,
     modalConnections,
     isCheckingModalLinks,
-    wbTopic,
-    setWbTopic,
-    wbGathered,
-    wbHasSearched,
-    isGathering,
+    undoMerge,
+    saveGenerated,
     editingThought,
     setEditingThought,
     editContent,
@@ -61,13 +70,10 @@ export default function HomePage() {
     editCollectionIds,
     toggleEditCollection,
     handleCreateAndAssignCollection,
-    pendingDuplicate,
-    setPendingDuplicate,
     fileInputRef,
-    commitThoughtToGarden,
     handleSaveThought,
     handleImageUpload,
-    handleGatherSeeds,
+
     handleSaveAsSeparateTextNote,
     toggleFavourite,
     deleteThought,
@@ -76,16 +82,14 @@ export default function HomePage() {
     handleUpdateThought,
     handleVoiceInput,
   } = useThoughts({
-    thoughts,
+    thoughts: archive,
     setThoughts,
     manualCategory,
     allCategories,
     savedCollections,
     setSavedCategories,
     setSavedCollections,
-    ensureCategoryExists,
     createCollection,
-    consolidateTagsWithAI,
     setActiveTab,
   });
 
@@ -103,37 +107,45 @@ export default function HomePage() {
     );
   };
 
-  const filteredThoughts = thoughts.filter((t) => {
-    const catName =
-      normalizeTag(t.category?.name || t.collection || "general") || "general";
-    const colNames = (t.collections || []).map((c) => c.name.toLowerCase());
-    const matchesSearch =
-      !searchQuery.trim() ||
-      t.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      catName.includes(searchQuery.toLowerCase()) ||
-      colNames.some((n) => n.includes(searchQuery.toLowerCase()));
+  const scope = useMemo(
+    () =>
+      thoughts.filter((t) => {
+        const catName =
+          normalizeTag(t.category?.name || t.collection || "general") ||
+          "general";
 
-    if (!matchesSearch) return false;
-    if (activeTab === "favourites.") return t.is_favourite;
-    if (activeTab === "images.") return Boolean(t.image_url);
-    if (activeTab === "garden.") {
-      if (t.image_url) return false;
-      if (activeTagFilter !== "all" && catName !== activeTagFilter) return false;
-      if (
-        activeCollectionFilter !== "all" &&
-        !(t.collections || []).some((c) => c.id === activeCollectionFilter)
-      ) {
-        return false;
-      }
-    }
-    return true;
-  });
+        if (activeTab === "favourites.") return t.is_favourite;
+        if (activeTab === "images.") return Boolean(t.image_url);
+        if (activeTab === "garden.") {
+          if (t.image_url) return false;
+          if (activeTagFilter !== "all" && catName !== activeTagFilter)
+            return false;
+          if (
+            activeCollectionFilter !== "all" &&
+            !(t.collections || []).some((c) => c.id === activeCollectionFilter)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }),
+    [thoughts, activeTab, activeTagFilter, activeCollectionFilter],
+  );
+  const {
+    matches: filteredThoughts,
+    answer,
+    busy,
+  } = useSearch(scope, searchQuery);
 
   const visibleThoughts =
-    activeTab === "home." && !searchQuery.trim() ? filteredThoughts.slice(0, 4) : filteredThoughts;
+    activeTab === "home." && !searchQuery.trim()
+      ? filteredThoughts.slice(0, 4)
+      : filteredThoughts;
 
   return (
-    <main className={`relative min-h-screen w-full bg-gradient-to-b ${gardenScene.skyGradientClass} transition-colors duration-1000 flex flex-col justify-between overflow-hidden`}>
+    <main
+      className={`relative min-h-screen w-full bg-gradient-to-b ${gardenScene.skyGradientClass} transition-colors duration-1000 flex flex-col justify-between overflow-hidden`}
+    >
       {gardenScene.overlay}
 
       <div className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 pt-10 pb-24 flex flex-col md:flex-row items-center md:items-start justify-center gap-8 md:gap-12">
@@ -156,7 +168,9 @@ export default function HomePage() {
             </div>
 
             {activeTab === "explore." ? (
-              <span className="font-mono text-xs text-[#5C534E]">gather seeds by meaning</span>
+              <span className="font-mono text-xs text-[#5C534E]">
+                gather seeds by meaning
+              </span>
             ) : activeTab !== "home." ? (
               <div className="flex-1 max-w-xs relative">
                 <input
@@ -178,19 +192,26 @@ export default function HomePage() {
               </div>
             ) : (
               <span className="font-mono text-xs text-[#5C534E]">
-                {thoughts.length} {thoughts.length === 1 ? "seed" : "seeds"} planted in your garden
+                {thoughts.length} {thoughts.length === 1 ? "seed" : "seeds"}{" "}
+                planted in your garden
               </span>
             )}
 
-            <span className="font-mono text-sm font-bold text-[#1F1A17] shrink-0">{activeTab}</span>
+            <span className="font-mono text-sm font-bold text-[#1F1A17] shrink-0">
+              {activeTab}
+            </span>
           </div>
 
           <div className="flex-1 overflow-y-auto px-6 py-5">
             {isExtracting ? (
               <div className="h-full flex flex-col items-center justify-center text-center gap-2">
                 <span className="text-3xl animate-bounce">🔍</span>
-                <p className="font-mono text-sm font-bold text-[#1F1A17]">reading image & routing category...</p>
-                <p className="text-xs text-[#5C534E]">saving image & extracting words</p>
+                <p className="font-mono text-sm font-bold text-[#1F1A17]">
+                  reading image & routing category...
+                </p>
+                <p className="text-xs text-[#5C534E]">
+                  saving image & extracting words
+                </p>
               </div>
             ) : isLoading ? (
               <div className="h-full flex items-center justify-center font-mono text-sm text-[#5C534E]">
@@ -198,74 +219,48 @@ export default function HomePage() {
               </div>
             ) : activeTab === "explore." ? (
               <ExploreWorkbench
-                thoughtsCount={thoughts.length}
-                wbTopic={wbTopic}
-                onChangeWbTopic={setWbTopic}
-                wbGathered={wbGathered}
-                wbHasSearched={wbHasSearched}
-                isGathering={isGathering}
+                pool={thoughts}
+                save={saveGenerated}
                 formatTimestamp={formatTimestamp}
-                onGatherSeeds={handleGatherSeeds}
                 onOpenThought={openEditModal}
               />
             ) : (
               <>
-                {pendingDuplicate && (
-                  <div className="mb-4 bg-[#FFF8E1] border-2 border-black rounded-2xl p-3.5 shadow-[3px_3px_0px_#000] flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-[#1F1A17]">
-                        🌿 similar seed spotted: {pendingDuplicate.reason}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDuplicate(null)}
-                        className="font-mono text-xs font-bold text-[#5C534E] hover:text-black cursor-pointer"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                    {pendingDuplicate.matchedThought && (
-                      <p className="text-xs text-[#5C534E] bg-white border border-black/25 rounded-xl p-2 line-clamp-2">
-                        “{pendingDuplicate.matchedThought.content}”
-                      </p>
-                    )}
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!pendingDuplicate.imageUrl) setThoughtText("");
-                          setPendingDuplicate(null);
-                        }}
-                        className="px-3 py-1 rounded-full border-2 border-black bg-white text-[#1F1A17] font-mono text-xs font-bold hover:bg-[#F7F3E8] cursor-pointer"
-                      >
-                        don&apos;t duplicate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const item = pendingDuplicate;
-                          setPendingDuplicate(null);
-                          setIsSaving(true);
-                          try {
-                            await commitThoughtToGarden({
-                              text: item.text,
-                              tag: item.tag,
-                              notice: item.notice,
-                              existingPool: item.existingPool,
-                              imageUrl: item.imageUrl,
-                            });
-                          } finally {
-                            setIsSaving(false);
-                          }
-                        }}
-                        className="px-3 py-1 rounded-full border-2 border-black bg-[#F6C344] text-[#1F1A17] font-mono text-xs font-bold hover:bg-[#f0b929] cursor-pointer"
-                      >
-                        plant anyway
-                      </button>
-                    </div>
-                  </div>
+                {activeTab === "home." && (
+                  <Recommendations
+                    pool={thoughts}
+                    open={openEditModal}
+                    save={saveGenerated}
+                  />
                 )}
-
+                {merged.length > 0 && (
+                  <details className="font-mono text-xs mb-3">
+                    <summary>merged originals ({merged.length}) · undo</summary>
+                    {merged.map((t) => (
+                      <div key={t.id} className="p-2 border-b">
+                        {t.content} →{" "}
+                        {
+                          thoughts.find((n) => String(n.id) === t.merged_into)
+                            ?.content
+                        }{" "}
+                        <button
+                          className="underline"
+                          onClick={() => undoMerge(t.id)}
+                        >
+                          restore separately
+                        </button>
+                      </div>
+                    ))}
+                  </details>
+                )}
+                {busy && (
+                  <p className="font-mono text-xs">searching by meaning…</p>
+                )}
+                {answer && (
+                  <p className="bg-[#EBF5E6] p-3 rounded-xl mb-3 text-sm">
+                    AI answer · {answer}
+                  </p>
+                )}
                 {rootConnections.length > 0 && (
                   <div className="mb-4 bg-[#EBF5E6] border-2 border-black rounded-2xl p-3.5 shadow-[3px_3px_0px_#000] flex flex-col gap-2">
                     <div className="flex items-center justify-between">
@@ -290,14 +285,22 @@ export default function HomePage() {
                           <div className="flex items-center justify-between">
                             <span className="font-mono text-[10px] font-bold text-[#4E6E49]">
                               {normalizeTag(
-                                rc.thought.category?.name || rc.thought.collection || "general"
+                                rc.thought.category?.name ||
+                                  rc.thought.collection ||
+                                  "general",
                               )}
                             </span>
                             <span className="font-mono text-[10px] text-[#5C534E]">
-                              {formatTimestamp(rc.thought.created_at).split(" • ")[0]}
+                              {
+                                formatTimestamp(rc.thought.created_at).split(
+                                  " • ",
+                                )[0]
+                              }
                             </span>
                           </div>
-                          <p className="text-xs text-[#1F1A17] line-clamp-2">“{rc.thought.content}”</p>
+                          <p className="text-xs text-[#1F1A17] line-clamp-2">
+                            “{rc.thought.content}”
+                          </p>
                           <p className="font-mono text-[10px] font-bold text-[#1F1A17] bg-[#F6C344]/40 px-2 py-0.5 rounded">
                             ↳ {rc.linkReason}
                           </p>
@@ -307,80 +310,84 @@ export default function HomePage() {
                   </div>
                 )}
 
-                {activeTab === "garden." && (gardenTags.length > 0 || gardenCollections.length > 0) && (
-                  <div className="mb-4 flex flex-col gap-2">
-                    {gardenTags.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
-                          categories:
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTagFilter("all")}
-                          className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                            activeTagFilter === "all"
-                              ? "bg-[#F6C344] text-[#1F1A17]"
-                              : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                          }`}
-                        >
-                          all
-                        </button>
-                        {gardenTags.map(([tagName, count]) => (
+                {activeTab === "garden." &&
+                  (gardenTags.length > 0 || gardenCollections.length > 0) && (
+                    <div className="mb-4 flex flex-col gap-2">
+                      {gardenTags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
+                            categories:
+                          </span>
                           <button
-                            key={tagName}
                             type="button"
-                            onClick={() => setActiveTagFilter(tagName)}
+                            onClick={() => setActiveTagFilter("all")}
                             className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                              activeTagFilter === tagName
+                              activeTagFilter === "all"
                                 ? "bg-[#F6C344] text-[#1F1A17]"
                                 : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
                             }`}
                           >
-                            {tagName} ({count})
+                            all
                           </button>
-                        ))}
-                      </div>
-                    )}
+                          {gardenTags.map(([tagName, count]) => (
+                            <button
+                              key={tagName}
+                              type="button"
+                              onClick={() => setActiveTagFilter(tagName)}
+                              className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                                activeTagFilter === tagName
+                                  ? "bg-[#F6C344] text-[#1F1A17]"
+                                  : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                              }`}
+                            >
+                              {tagName} ({count})
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
-                    {gardenCollections.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
-                          collections:
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setActiveCollectionFilter("all")}
-                          className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                            activeCollectionFilter === "all"
-                              ? "bg-[#E5E0FA] text-[#1F1A17]"
-                              : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                          }`}
-                        >
-                          all
-                        </button>
-                        {gardenCollections.map(({ collection, count }) => (
+                      {gardenCollections.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
+                            collections:
+                          </span>
                           <button
-                            key={collection.id}
                             type="button"
-                            onClick={() => setActiveCollectionFilter(collection.id)}
+                            onClick={() => setActiveCollectionFilter("all")}
                             className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                              activeCollectionFilter === collection.id
+                              activeCollectionFilter === "all"
                                 ? "bg-[#E5E0FA] text-[#1F1A17]"
                                 : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
                             }`}
                           >
-                            📦 {collection.name} ({count})
+                            all
                           </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
+                          {gardenCollections.map(({ collection, count }) => (
+                            <button
+                              key={collection.id}
+                              type="button"
+                              onClick={() =>
+                                setActiveCollectionFilter(collection.id)
+                              }
+                              className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                                activeCollectionFilter === collection.id
+                                  ? "bg-[#E5E0FA] text-[#1F1A17]"
+                                  : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                              }`}
+                            >
+                              📦 {collection.name} ({count})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                 {activeTab === "home." && visibleThoughts.length > 0 && (
                   <div className="flex items-center justify-between mb-3">
                     <span className="font-mono text-xs font-bold text-[#5C534E]">
-                      recent thoughts ({visibleThoughts.length} of {thoughts.length})
+                      recent thoughts ({visibleThoughts.length} of{" "}
+                      {thoughts.length})
                     </span>
                     {thoughts.length > 4 && (
                       <button
@@ -400,33 +407,56 @@ export default function HomePage() {
                       {searchQuery
                         ? "no matching notes found"
                         : activeTab === "favourites."
-                        ? "no starred thoughts yet"
-                        : activeTab === "images."
-                        ? "no images yet"
-                        : activeTab === "garden."
-                        ? "no notes in garden yet"
-                        : "welcome to thought garden"}
+                          ? "no starred thoughts yet"
+                          : activeTab === "images."
+                            ? "no images yet"
+                            : activeTab === "garden."
+                              ? "no notes in garden yet"
+                              : "welcome to thought garden"}
                     </h1>
                     <p className="text-sm text-[#5C534E] max-w-md">
                       {searchQuery
                         ? "try searching a different word, category, or collection."
                         : activeTab === "home."
-                        ? "type a thought below, upload an image, or tap the lotus mic."
-                        : "head to home to plant a new thought or upload an image."}
+                          ? "type a thought below, upload an image, or tap the lotus mic."
+                          : "head to home to plant a new thought or upload an image."}
                     </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {visibleThoughts.map((thought) => (
-                      <ThoughtCard
-                        key={thought.id}
-                        thought={thought}
-                        formatTimestamp={formatTimestamp}
-                        onOpen={openEditModal}
-                        onToggleFavourite={toggleFavourite}
-                        onDelete={deleteThought}
-                      />
-                    ))}
+                    {[...visibleThoughts]
+                      .sort((a, b) =>
+                        searchQuery
+                          ? (a.collection || "").localeCompare(
+                              b.collection || "",
+                            )
+                          : 0,
+                      )
+                      .map((thought, i, list) => (
+                        <React.Fragment key={thought.id}>
+                          {searchQuery &&
+                            list[i - 1]?.collection !== thought.collection && (
+                              <b className="col-span-full font-mono text-xs">
+                                {thought.collection}
+                              </b>
+                            )}
+                          <div>
+                            {answer && visibleThoughts.indexOf(thought) < 8 && (
+                              <span className="font-mono text-xs">
+                                source [{visibleThoughts.indexOf(thought) + 1}]
+                              </span>
+                            )}
+                            <ThoughtCard
+                              key={thought.id}
+                              thought={thought}
+                              formatTimestamp={formatTimestamp}
+                              onOpen={openEditModal}
+                              onToggleFavourite={toggleFavourite}
+                              onDelete={deleteThought}
+                            />
+                          </div>
+                        </React.Fragment>
+                      ))}
                   </div>
                 )}
               </>
@@ -441,7 +471,7 @@ export default function HomePage() {
               onChangeManualCategory={setManualCategory}
               allCategories={allCategories}
               routingNotice={routingNotice}
-              isSaving={isSaving}
+              isSaving={isLoading || isSaving}
               isExtracting={isExtracting}
               isListening={isListening}
               fileInputRef={fileInputRef}
@@ -454,6 +484,7 @@ export default function HomePage() {
       </div>
 
       <ThoughtEditor
+        saving={isSaving}
         editingThought={editingThought}
         editContent={editContent}
         onChangeEditContent={setEditContent}
@@ -466,7 +497,9 @@ export default function HomePage() {
         modalConnections={modalConnections}
         isCheckingModalLinks={isCheckingModalLinks}
         formatTimestamp={formatTimestamp}
-        onClose={() => setEditingThought(null)}
+        onClose={() => {
+          if (!isSaving) setEditingThought(null);
+        }}
         onCheckModalConnections={handleCheckModalConnections}
         onOpenConnectedThought={openEditModal}
         onSaveAsSeparateTextNote={handleSaveAsSeparateTextNote}
