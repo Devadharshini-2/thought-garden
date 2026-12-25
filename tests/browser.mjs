@@ -26,7 +26,7 @@ try {
     server.on("exit", () => reject(Error("Server stopped")));
     setTimeout(() => reject(Error("Server timeout")), 30000).unref();
   });
-  const page = await browser.newPage();
+  const page = await browser.newPage({colorScheme:"dark"});
   const alerts = [];
   page.on("dialog", async (d) => {
     alerts.push(d.message());
@@ -114,15 +114,33 @@ try {
   await page.locator("textarea").fill("Practice each morning");
   await page.getByText("save changes", { exact: true }).click();
   await page.getByText("Practice each morning", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(k => k.startsWith("garden-daily:") && !k.endsWith(":recent"));
+    localStorage.setItem(key, JSON.stringify({
+      date: new Date().toDateString(), seed: "1", ids: ["1", "2"],
+      revisions: [0, 0], text: "A morning practice plan",
+    }));
+  });
   await page.reload();
-  await page.getByText("Practice each morning", { exact: true }).waitFor();
+  const seed = page.getByRole("button", { name: /forgotten seed/i });
+  const crossover = page.locator("details").filter({ hasText: "AI crossover" });
+  await crossover.locator("summary").click();
+  for (const card of [seed, crossover]) {
+    const border = await card.evaluate(el => getComputedStyle(el).borderTopColor);
+    assert.equal(border, card === seed ? "rgb(78, 110, 73)" : "rgb(128, 97, 32)");
+    for (const item of [card, ...await card.locator("strong, summary, p, button").all()]) {
+      assert.equal(await item.evaluate(el => getComputedStyle(el).color), "rgb(31, 26, 23)");
+    }
+  }
+  await crossover.locator("summary").click();
   await page.getByTitle("Delete", { exact: true }).first().click();
   await page
     .getByText("Practice each morning", { exact: true })
     .waitFor({ state: "hidden" });
   assert.equal(notes.length, 1);
-  await page.getByRole("button", { name: /explore/i }).click();
-  await page.getByPlaceholder(/search by theme/).fill("Practice");
+  assert.equal(await page.locator("body").evaluate(el=>getComputedStyle(el).color),"rgb(31, 26, 23)");
+  await page.getByRole("button", { name: /semantic search/i }).click();
+  await page.getByLabel("Search all thoughts and images").fill("Practice");
   await page.getByRole("button", { name: /gather seeds/i }).click();
   const checkbox = page.getByRole("checkbox");
   await checkbox.uncheck();

@@ -108,7 +108,7 @@ export function ThoughtEditor({
             </label>
             <div className="flex flex-wrap gap-1.5 mb-2">
               {allCollections.length === 0 ? (
-                <span className="font-mono text-[11px] text-[#8A817C]">
+                <span className="font-mono text-[11px] text-[#625852]">
                   no collections yet — create one below (e.g. short-film-ideas)
                 </span>
               ) : (
@@ -144,7 +144,7 @@ export function ThoughtEditor({
                   }
                 }}
                 placeholder="new collection name..."
-                className="flex-1 bg-white border border-black rounded-full px-3 py-1 font-mono text-xs text-[#1F1A17] placeholder-[#8A817C] focus:outline-none"
+                className="min-w-0 flex-1 bg-white border border-black rounded-full px-3 py-1 font-mono text-xs text-[#1F1A17] placeholder-[#625852] focus:outline-none"
               />
               <button
                 type="button"

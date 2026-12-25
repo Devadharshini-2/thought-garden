@@ -35,7 +35,7 @@
 
 :root {
   --background: #ffffff;
-  --foreground: #171717;
+  --foreground: #1F1A17;
 }
 
 @theme inline {
@@ -45,12 +45,10 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #171717;
-    --foreground: #ededed;
-  }
-}
+/* Garden panels stay light in both OS themes. */
+:root { color-scheme: light; }
+
+input::placeholder, textarea::placeholder { color: #625852; opacity: 1; }
 
 body {
   background: var(--background);

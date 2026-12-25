@@ -54,8 +54,9 @@ export function ExploreWorkbench({
             type="text"
             value={wbTopic}
             onChange={(e) => onChangeWbTopic(e.target.value)}
-            placeholder="search by theme, emotion, or idea across all notes..."
-            className="flex-1 bg-white border border-black rounded-full px-3.5 py-1.5 text-xs sm:text-sm text-[#1F1A17] placeholder-[#8A817C] focus:outline-none"
+            aria-label="Search all thoughts and images"
+            placeholder="Ask a question or search by topic..."
+            className="min-w-0 flex-1 bg-white border border-black rounded-full px-3.5 py-1.5 text-xs sm:text-sm text-[#1F1A17] placeholder-[#625852] focus:outline-none"
           />
           <button
             type="submit"

@@ -75,31 +75,31 @@ export function Recommendations({
       daily.revisions?.[daily.ids.indexOf(String(t.id))] === t.revision,
   );
   return (
-    <div className="font-mono text-xs">
+    <div className="font-mono text-sm leading-5 text-[#1F1A17]">
       {seed && (
         <button
-          className="mb-3 text-left block truncate w-full bg-[#EBF5E6] border rounded-xl p-2"
+          className="mb-3 text-left block truncate w-full bg-[#EBF5E6] text-[#1F1A17] border border-[#4E6E49] rounded-xl p-2 cursor-pointer"
           onClick={() => open(seed)}
         >
-          🌱 forgotten seed · {seed.content}
+          <strong>🌱 forgotten seed</strong> · {seed.content}
         </button>
       )}
       {daily.text && sources.length === 2 && (
-        <details className="mb-3 bg-[#FFF8E1] border rounded-xl p-2">
-          <summary className="cursor-pointer">
-            AI crossover · {daily.text.slice(0, 65)}…
+        <details className="mb-3 bg-[#FFF8E1] text-[#1F1A17] border border-[#806120] rounded-xl p-2">
+          <summary className="cursor-pointer text-[#1F1A17]">
+            <strong>AI crossover</strong> · {daily.text.slice(0, 65)}{daily.text.length > 65 && "…"}
           </summary>
-          <p className="py-2">{daily.text}</p>
+          <p className="py-2 text-[#1F1A17]">{daily.text}</p>
           {sources.map((t) => (
             <button
               key={t.id}
-              className="block text-left line-clamp-2 underline"
+              className="text-left line-clamp-2 underline text-[#1F1A17] cursor-pointer"
               onClick={() => open(t)}
             >
               {t.content}
             </button>
           ))}
-          <button className="mt-2 font-bold" onClick={() => save(daily.text)}>
+          <button className="mt-2 font-bold text-[#1F1A17] cursor-pointer" onClick={() => save(daily.text)}>
             + plant idea
           </button>
         </details>

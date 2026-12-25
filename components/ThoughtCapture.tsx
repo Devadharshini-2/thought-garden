@@ -138,7 +138,7 @@ export function ThoughtCapture({
               ? "listening to your voice..."
               : "plant a thought & press Enter..."
           }
-          className="flex-1 bg-transparent text-sm sm:text-base text-[#1F1A17] placeholder-[#8A817C] focus:outline-none px-1"
+          className="min-w-0 flex-1 bg-transparent text-sm sm:text-base text-[#1F1A17] placeholder-[#625852] focus:outline-none px-1"
         />
 
         <button

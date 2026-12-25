@@ -169,7 +169,7 @@ function Garden() {
 
             {activeTab === "explore." ? (
               <span className="font-mono text-xs text-[#5C534E]">
-                gather seeds by meaning
+                semantic search
               </span>
             ) : activeTab !== "home." ? (
               <div className="flex-1 max-w-xs relative">
@@ -177,8 +177,8 @@ function Garden() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={`filter in ${activeTab.replace(".", "")}...`}
-                  className="w-full bg-white border border-black rounded-full px-3 py-0.5 text-xs font-mono text-[#1F1A17] placeholder-[#8A817C] focus:outline-none"
+                  placeholder={`search ${activeTab.replace(".", "")}...`}
+                  className="w-full bg-white border border-black rounded-full px-3 py-0.5 text-xs font-mono text-[#1F1A17] placeholder-[#625852] focus:outline-none"
                 />
                 {searchQuery && (
                   <button
@@ -191,10 +191,18 @@ function Garden() {
                 )}
               </div>
             ) : (
-              <span className="font-mono text-xs text-[#5C534E]">
-                {thoughts.length} {thoughts.length === 1 ? "seed" : "seeds"}{" "}
-                planted in your garden
-              </span>
+              <div className="flex items-center gap-3 font-mono text-xs text-[#5C534E]">
+                <span className="hidden sm:inline">
+                  {thoughts.length} {thoughts.length === 1 ? "seed" : "seeds"} planted
+                </span>
+                <button
+                  type="button"
+                  className="rounded-full border border-black bg-[#EBF5E6] px-2 py-1 font-bold text-[#1F1A17] hover:bg-[#F6C344] cursor-pointer"
+                  onClick={() => setActiveTab("explore.")}
+                >
+                  semantic search
+                </button>
+              </div>
             )}
 
             <span className="font-mono text-sm font-bold text-[#1F1A17] shrink-0">
