@@ -1,3 +1,4 @@
+import { imageFailure } from "./images";
 import { supabase } from "../lib/supabase";
 import {
   CategoryGroup,
@@ -169,14 +170,20 @@ export async function insertThoughtRecord(payload: {
   image_url?: string;
   extracted_text?: string;
 }): Promise<{ data: Thought | null; errorMessage?: string }> {
-  const categoryRecord = await getOrCreateCategoryRecord(payload.categoryName);
+  const categoryRecord = await getOrCreateCategoryRecord(
+    payload.categoryName,
+  ).catch((error) => {
+    if (payload.image_url)
+      throw imageFailure("Could not prepare the image category", error);
+    throw error;
+  });
   const cleanName =
     categoryRecord?.name || normalizeTag(payload.categoryName) || "general";
 
   const insertBody: Record<string, unknown> = {
     content: payload.content,
     group_title: payload.group_title,
-    group_manual: payload.group_manual,
+    group_manual: payload.group_manual ?? false,
     image_fingerprint: payload.image_fingerprint,
     ocr_category: payload.ocr_category,
     roots: payload.roots,
@@ -189,8 +196,10 @@ export async function insertThoughtRecord(payload: {
   if (payload.extracted_text)
     insertBody.extracted_text = payload.extracted_text;
 
+  // A bulk insert lists even undefined keys as columns, turning omitted values
+  // into NULL instead of database defaults. This operation saves exactly one row.
   const insert = () =>
-    supabase.from("thoughts").insert([insertBody]).select("*").single();
+    supabase.from("thoughts").insert(insertBody).select("*").single();
   let result = await insert();
   if (
     result.error?.code === "PGRST204" &&
@@ -203,6 +212,8 @@ export async function insertThoughtRecord(payload: {
     result = await insert();
   }
   const { data, error } = result;
+  if (payload.image_url && error)
+    throw imageFailure("Could not save the image record", error);
   if (error || !data) return { data: null, errorMessage: error?.message };
 
   return {
@@ -260,7 +271,11 @@ export async function saveEdit(
   };
 }
 
-export async function assignGroup(t: Thought, title: string, manual: boolean) {
+export async function assignGroup(
+  t: Pick<Thought, "id" | "revision">,
+  title: string,
+  manual: boolean,
+) {
   let query = supabase
     .from("thoughts")
     .update({ group_title: title, group_manual: manual })
@@ -296,4 +311,32 @@ export async function transcribe(seed: string, body: string) {
   await supabase
     .rpc("garden_transcribe", { seed: String(seed), body })
     .throwOnError();
+}
+
+// The insert trigger normally creates the transcript. Verify it before reporting
+// success, including when reprocessing an existing image or recovering a failed split.
+export async function ensureTranscript(
+  id: string,
+  text: string,
+  category: string,
+) {
+  const lookup = async () => {
+    const { data } = await supabase
+      .from("thoughts")
+      .select("id,revision,group_title,group_manual,merged_into")
+      .eq("source_image_id", String(id))
+      .maybeSingle()
+      .throwOnError();
+    return data;
+  };
+  let entry = await lookup();
+  if (!entry) {
+    await transcribe(id, text);
+    entry = await lookup();
+  }
+  if (!entry) throw Error("No linked transcript");
+  if (category && !entry.group_manual && !entry.merged_into) {
+    const updated = await assignGroup(entry, category, true);
+    if (!updated) throw Error("Stale transcript");
+  }
 }

@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
-const browser = await chromium.launchPersistentContext("",{channel:"chrome",headless:true,colorScheme:"dark"});
+const browser = await chromium.launchPersistentContext("", {
+  channel: "chrome",
+  headless: true,
+  colorScheme: "dark",
+});
 const port = 3467;
 const server = spawn(
   process.execPath,
@@ -45,6 +49,7 @@ try {
     };
   });
   const alerts = [];
+  let denyUpload = false;
   page.on("dialog", async (d) => {
     alerts.push(d.message());
     await d.dismiss();
@@ -97,6 +102,20 @@ try {
       return path === "/api/garden"
         ? route.fulfill({ status: 503 })
         : route.continue();
+    if (
+      denyUpload &&
+      path.includes("/storage/v1/object/") &&
+      req.method() === "POST"
+    ) {
+      return route.fulfill({
+        status: 403,
+        json: {
+          statusCode: "403",
+          error: "Forbidden",
+          message: "row-level security violation: private-fixture",
+        },
+      });
+    }
     if (path.includes("/storage/v1/object/sign/"))
       return route.fulfill({
         json: [{ path: "file.png", signedURL: "/object/sign/fixture.png" }],
@@ -152,11 +171,22 @@ try {
       return reply(null);
     }
     if (path.endsWith("/thoughts")) {
+      const source = url.searchParams.get("source_image_id")?.slice(3);
+      if (source)
+        return reply(notes.filter((t) => t.source_image_id === source));
       const id = url.searchParams.get("id")?.slice(3);
       const i = notes.findIndex((n) => n.id === id);
       if (req.method() === "POST") {
+        // PostgREST bulk inserts include undefined keys in ?columns, not JSON.
+        const row = Array.isArray(body) ? body[0] : body;
+        if (row.image_url) {
+          assert.equal(url.searchParams.has("columns"), false);
+          assert.equal(row.group_manual, false);
+          assert.match(row.image_url, /^owner\//);
+          assert.equal(row.extracted_text, "A bright new day");
+        }
         const note = {
-          ...body[0],
+          ...row,
           id: String(notes.length + 1),
           revision: 0,
           created_at: new Date().toISOString(),
@@ -205,6 +235,9 @@ try {
   await input.waitFor();
   for (const width of [320, 375, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
+    const area = await input.boundingBox();
+    const panel = await page.locator("section").boundingBox();
+    assert.ok(area.height >= 80 && area.width >= panel.width - 100);
     const theme = await page.getByTitle(/switch garden sky/).boundingBox();
     const profile = await page
       .locator("summary")
@@ -232,10 +265,23 @@ try {
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });
-  const cdp=await page.context().newCDPSession(page);
-  const install=await cdp.send("Page.getInstallabilityErrors");
-  assert.deepEqual(install.installabilityErrors,[]);
-  assert.deepEqual(await page.evaluate(()=>caches.keys()),[]);
+  const cdp = await page.context().newCDPSession(page);
+  const install = await cdp.send("Page.getInstallabilityErrors");
+  assert.deepEqual(install.installabilityErrors, []);
+  assert.deepEqual(await page.evaluate(() => caches.keys()), []);
+  await input.fill("First line");
+  await input.press("Shift+Enter");
+  await input.pressSequentially("Second line");
+  assert.equal(await input.inputValue(), "First line\nSecond line");
+  assert.equal(notes.length, 0);
+  await input.fill("A longer thought. ".repeat(120));
+  assert.ok(
+    await input.evaluate(
+      (el) =>
+        el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth,
+    ),
+  );
+  await input.fill("");
   const plant = async () => {
     await input.fill("Practice daily");
     await input.press("Enter");
@@ -266,7 +312,9 @@ try {
     .getByText("Practice daily", { exact: true })
     .first()
     .click();
-  await page.locator("textarea").fill("Practice each morning");
+  await page
+    .locator('textarea:not([aria-label="Plant a thought"])')
+    .fill("Practice each morning");
   await page.getByText("save changes", { exact: true }).click();
   await page.getByText("Practice each morning", { exact: true }).waitFor();
   settings.daily = {
@@ -358,9 +406,12 @@ try {
   await group.getByRole("button", { name: /Movies/ }).click();
   await group.getByText("Interstellar", { exact: true }).waitFor();
   await group.getByLabel("Actions for Inception").click();
-  await group.getByRole("button",{name:"pin note",exact:true}).click();
-  await group.getByText("unpin", { exact: true }).waitFor({state:"attached"});
-  if(!await group.getByLabel("Move Inception").isVisible()) await group.getByLabel("Actions for Inception").click();
+  await group.getByRole("button", { name: "pin note", exact: true }).click();
+  await group
+    .getByText("unpin", { exact: true })
+    .waitFor({ state: "attached" });
+  if (!(await group.getByLabel("Move Inception").isVisible()))
+    await group.getByLabel("Actions for Inception").click();
   assert.equal(notes[0].is_pinned, true);
   await group.getByLabel("Move Inception").selectOption("pending");
   await group.waitFor({ state: "hidden" });
@@ -372,7 +423,9 @@ try {
   await group.getByRole("button", { name: /Movies.*2/ }).waitFor();
   await group.getByRole("button", { name: /Movies.*2/ }).click();
   await group.getByText("Inception", { exact: true }).click();
-  await page.locator("textarea").fill("Inception (2010)");
+  await page
+    .locator('textarea:not([aria-label="Plant a thought"])')
+    .fill("Inception (2010)");
   await page.getByText("save changes", { exact: true }).click();
   await group.getByText("Inception (2010)", { exact: true }).waitFor();
   await group.getByTitle("Delete").first().click();
@@ -397,6 +450,16 @@ try {
     mimeType: "image/png",
     buffer: Buffer.from("fixture"),
   };
+  denyUpload = true;
+  const denied = page.waitForEvent("dialog");
+  await page.locator("input[type=file]").setInputFiles(file);
+  await denied;
+  const warning = alerts.pop();
+  assert.match(warning, /Private image upload failed.*Access was denied/);
+  assert.doesNotMatch(warning, /private-fixture/);
+  assert.equal(notes.filter((t) => t.image_url).length, 0);
+  denyUpload = false;
+  await input.waitFor();
   await page.locator("input[type=file]").setInputFiles(file);
   await page.getByAltText("Uploaded image").waitFor();
   await page.getByText("garden", { exact: true }).click();

@@ -90,7 +90,30 @@ export function ThoughtCapture({
         className="hidden"
       />
 
-      <div className="w-full max-w-xl bg-white border-2 border-black rounded-full px-3 py-2 shadow-[3px_3px_0px_#000] flex items-center gap-2.5">
+      <div className="w-full bg-white border-2 border-black rounded-2xl px-3 py-2 shadow-[3px_3px_0px_#000] flex flex-wrap items-center gap-2">
+        <textarea
+          rows={3}
+          aria-label="Plant a thought"
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            const touch = window.matchMedia("(pointer: coarse)").matches;
+            if (touch && !event.ctrlKey && !event.metaKey) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
+          value={thoughtText}
+          onChange={(e) => onChangeThoughtText(e.target.value)}
+          disabled={isSaving}
+          placeholder={
+            isSaving
+              ? "routing & connecting roots..."
+              : isListening
+              ? "listening to your voice..."
+              : "plant a thought…"
+          }
+          className="w-full min-h-20 max-h-[max(6rem,24dvh)] resize-none [field-sizing:content] bg-transparent leading-relaxed text-base py-1 text-[#1F1A17] placeholder-[#625852] focus:outline-none px-1"
+        />
+
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
@@ -100,21 +123,6 @@ export function ThoughtCapture({
         >
           <FolderVineIcon />
         </button>
-
-        <input
-          type="text"
-          value={thoughtText}
-          onChange={(e) => onChangeThoughtText(e.target.value)}
-          disabled={isSaving}
-          placeholder={
-            isSaving
-              ? "routing & connecting roots..."
-              : isListening
-              ? "listening to your voice..."
-              : "plant a thought & press Enter..."
-          }
-          className="min-w-0 flex-1 bg-transparent text-sm sm:text-base text-[#1F1A17] placeholder-[#625852] focus:outline-none px-1"
-        />
 
         <button
           type="button"
@@ -126,6 +134,14 @@ export function ThoughtCapture({
           }`}
         >
           <LotusMicIcon />
+        </button>
+        <span className="hidden lg:inline text-xs font-mono text-[#5C534E]">Enter to save · Shift+Enter for a new line</span>
+        <button
+          type="submit"
+          disabled={!thoughtText.trim() || isSaving || isExtracting}
+          className="ml-auto cursor-pointer rounded-full border-2 border-black bg-[#F6C344] px-4 py-2 font-mono text-xs font-bold disabled:bg-[#F7F3E8] disabled:cursor-default"
+        >
+          plant
         </button>
       </div>
     </form>

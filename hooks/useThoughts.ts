@@ -2,8 +2,15 @@
 
 import { useVoice } from "./useVoice";
 import { useEffect, useRef, useState } from "react";
-import { extract, upload, removeImage } from "../services/images";
 import {
+  extract,
+  upload,
+  removeImage,
+  ImageSaveError,
+  imageFailure,
+} from "../services/images";
+import {
+  ensureTranscript,
   fetchGroups,
   manageGroup,
   transcribe,
@@ -144,9 +151,11 @@ export function useThoughts({
     try {
       await action();
       return true;
-    } catch {
+    } catch (error) {
       alert(
-        "Could not save changes. Check the category name or connection and try again.",
+        error instanceof ImageSaveError
+          ? error.message
+          : "Could not save changes. Check the category name or connection and try again.",
       );
       return false;
     } finally {
@@ -270,17 +279,23 @@ export function useThoughts({
           setActiveTab("images.");
           return;
         }
-        const text = await extract(file).catch(() => "");
+        let ocrFailed = false;
+        const text = await extract(file).catch(() => {
+          ocrFailed = true;
+          return "";
+        });
         if (
           !text &&
           !confirm(
-            "No readable text. Save the original image and add text in the editor?",
+            (ocrFailed
+              ? "Text recognition was unavailable. "
+              : "No readable text. ") +
+              "Save the original image and add text in the editor?",
           )
         )
           return;
-        if (existing) {
-          if (text) await transcribe(existing.id, text);
-        } else {
+        let imageId = existing?.id;
+        if (!existing) {
           const path = await upload(file);
           try {
             const { data, errorMessage } = await insertThoughtRecord({
@@ -293,15 +308,33 @@ export function useThoughts({
               roots: [],
               merged_into: null,
             });
-            if (!data) throw Error(errorMessage);
+            if (!data)
+              throw imageFailure("Could not save the image record", {
+                message: errorMessage,
+              });
+            imageId = data.id;
           } catch (error) {
-            await removeImage(path);
+            await removeImage(path).catch(() => {});
             throw error;
+          }
+        }
+        if (text && imageId != null) {
+          try {
+            await ensureTranscript(imageId, text, manualCategory);
+          } catch (error) {
+            alert(
+              imageFailure("Image saved. Could not finish the text note", error)
+                .message + " Open the image to retry.",
+            );
           }
         }
         setIsLoading(true);
         refresh((n) => n + 1);
         setActiveTab("images.");
+      } catch (error) {
+        throw error instanceof ImageSaveError
+          ? error
+          : imageFailure("Could not process the image", error);
       } finally {
         setIsExtracting(false);
       }

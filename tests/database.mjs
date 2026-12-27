@@ -152,7 +152,9 @@ insert into categories values (1,'habits');insert into collections values(5);`);
     select garden_index('2','copy','${vec}')`);
   assert.equal((await rows("select count(*) as n from thoughts"))[0].n, before);
   assert.equal((await rows("select * from storage.objects")).length, 1);
-  await assert.rejects(db.exec("select * from garden_internal.before_thoughts"));
+  await assert.rejects(
+    db.exec("select * from garden_internal.before_thoughts"),
+  );
   await db.exec(`set test.uid='${other}'`);
   for (const table of [
     "thoughts",
@@ -214,6 +216,22 @@ insert into categories values (1,'habits');insert into collections values(5);`);
   );
   assert.equal((await rows("select * from thoughts where id=55")).length, 0);
   assert.equal((await rows("select * from storage.objects")).length, 1);
+  // Reproduce the old bulk request's missing-field-as-null semantics.
+  await assert.rejects(
+    db.exec(
+      "insert into thoughts(content,image_url,group_manual) values('photo','broken.png',null)",
+    ),
+    (error) => error.code === "23502" && error.column === "group_manual",
+  );
+  await db.exec(
+    "insert into thoughts(id,content,image_url,extracted_text,group_manual) values(76,'auto quote','auto.png','auto quote',false)",
+  );
+  assert.deepEqual(
+    await rows(
+      "select content,group_manual,group_title from thoughts where source_image_id='76'",
+    ),
+    [{ content: "auto quote", group_manual: false, group_title: null }],
+  );
   await db.exec(
     "insert into thoughts(id,content,image_url,extracted_text,ocr_category) values(77,'reading','pic.png','reading','Reading')",
   );

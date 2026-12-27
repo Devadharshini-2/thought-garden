@@ -180,7 +180,7 @@ function Garden({ user }: { user: User }) {
           }}
         />
 
-        <section className="text-[#1F1A17] min-w-0 w-full max-w-3xl bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] flex flex-col h-[clamp(400px,70dvh,640px)] justify-between overflow-hidden">
+        <section className="text-[#1F1A17] min-w-0 w-full max-w-3xl bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] flex flex-col h-[clamp(540px,calc(100dvh-12rem),800px)] md:h-[clamp(580px,calc(100dvh-9rem),840px)] justify-between overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-2 sm:px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8] shrink-0">
             <div className="hidden sm:flex items-center gap-2 shrink-0">
               <span className="w-3.5 h-3.5 rounded-full bg-[#E88D72] border-2 border-black" />

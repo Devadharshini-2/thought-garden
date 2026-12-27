@@ -27,6 +27,34 @@ async function call(action, input) {
 try {
   assert.equal((await request("embed", "test")).status, 401);
   assert.equal((await request("embed", "test", "not-owner")).status, 429);
+  const batch = await call("group", {
+    entries: [
+      "Interstellar",
+      "Inception",
+      "Young Sheldon",
+      "Gilmore Girls",
+    ].map((content, number) => ({ number, content })),
+  });
+  const titles = [0, 1, 2, 3].map(
+    (n) =>
+      batch.entries.find((e) => e.number === n && e.confidence >= 0.85)?.group,
+  );
+  assert.ok(titles.every(Boolean));
+  assert.equal(titles[0], titles[1]);
+  assert.equal(titles[2], titles[3]);
+  assert.notEqual(titles[0], titles[2]);
+  console.log("Grouped films and TV separately:", titles);
+  const connections = await call("connect", {
+    content: "Measure rooftop solar output with an ESP32 sensor",
+    sources: [
+      {
+        id: "s",
+        content: "Use an ESP32 to track changing light levels on the roof.",
+      },
+    ],
+  });
+  assert.ok(connections.links.some((link) => link.id === "s" && link.reason));
+  console.log("Related thought returned with a reason");
   const first = "Consistency matters more than motivation.";
   const second =
     "Being disciplined every day is more important than feeling motivated.";
