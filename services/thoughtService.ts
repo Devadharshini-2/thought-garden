@@ -1,6 +1,6 @@
-import { signImages } from "./images";
 import { supabase } from "../lib/supabase";
 import {
+  CategoryGroup,
   GardenCategory,
   GardenCollection,
   normalizeTag,
@@ -25,7 +25,7 @@ export async function fetchGardenData(): Promise<{
     pages<Thought>((offset) =>
       supabase
         .from("thoughts")
-        .select("*, category:categories(id, name, description)")
+        .select("*")
         .order("created_at", { ascending: false })
         .order("id")
         .range(offset, offset + 499)
@@ -72,11 +72,11 @@ export async function fetchGardenData(): Promise<{
     colsByThoughtId.set(row.thought_id, list);
   }
 
-  const hydratedThoughts: Thought[] = (thoughtsData || []).map(
-    (raw: Thought) => {
-      const joinedCategory: GardenCategory | null = Array.isArray(raw.category)
-        ? raw.category[0] || null
-        : raw.category || null;
+  const hydratedThoughts: Thought[] = (thoughtsData || [])
+    .filter((t) => !t.archived_transcript)
+    .map((raw: Thought) => {
+      const joinedCategory =
+        catsData.find((c) => c.id === raw.category_id) ?? null;
       const categoryName =
         joinedCategory?.name ||
         normalizeTag(raw.collection || "general") ||
@@ -84,14 +84,13 @@ export async function fetchGardenData(): Promise<{
 
       return {
         ...raw,
+        image_path: raw.image_url?.split("/thought-images/").pop(),
         collection: categoryName,
         category: joinedCategory,
         collections: colsByThoughtId.get(raw.id) || [],
       };
-    },
-  );
+    });
 
-  await signImages(hydratedThoughts);
   return {
     thoughts: hydratedThoughts,
     categories: catsData || [],
@@ -119,6 +118,14 @@ export async function getOrCreateCategoryRecord(
     .select()
     .single();
 
+  if (error?.code === "23505")
+    return supabase
+      .from("categories")
+      .select("*")
+      .eq("name", clean)
+      .single()
+      .throwOnError()
+      .then((r) => r.data);
   if (error || !data) throw error;
   return data;
 }
@@ -150,6 +157,10 @@ export async function getOrCreateCollectionRecord(
 }
 
 export async function insertThoughtRecord(payload: {
+  group_title?: string | null;
+  group_manual?: boolean;
+  image_fingerprint?: string;
+  ocr_category?: string;
   roots: Thought["roots"];
   merged_into: string | null;
   content: string;
@@ -164,6 +175,10 @@ export async function insertThoughtRecord(payload: {
 
   const insertBody: Record<string, unknown> = {
     content: payload.content,
+    group_title: payload.group_title,
+    group_manual: payload.group_manual,
+    image_fingerprint: payload.image_fingerprint,
+    ocr_category: payload.ocr_category,
     roots: payload.roots,
     merged_into: payload.merged_into,
     is_favourite: payload.is_favourite ?? false,
@@ -174,12 +189,20 @@ export async function insertThoughtRecord(payload: {
   if (payload.extracted_text)
     insertBody.extracted_text = payload.extracted_text;
 
-  const { data, error } = await supabase
-    .from("thoughts")
-    .insert([insertBody])
-    .select("*")
-    .single();
-
+  const insert = () =>
+    supabase.from("thoughts").insert([insertBody]).select("*").single();
+  let result = await insert();
+  if (
+    result.error?.code === "PGRST204" &&
+    /group_title|group_manual/.test(result.error.message) &&
+    !payload.group_manual
+  ) {
+    // Older installations can still capture while the additive migration is pending.
+    delete insertBody.group_title;
+    delete insertBody.group_manual;
+    result = await insert();
+  }
+  const { data, error } = result;
   if (error || !data) return { data: null, errorMessage: error?.message };
 
   return {
@@ -235,4 +258,42 @@ export async function saveEdit(
       ? thought.content
       : thought.extracted_text,
   };
+}
+
+export async function assignGroup(t: Thought, title: string, manual: boolean) {
+  let query = supabase
+    .from("thoughts")
+    .update({ group_title: title, group_manual: manual })
+    .eq("id", t.id)
+    .eq("revision", t.revision)
+    .is("merged_into", null);
+  if (!manual) query = query.is("group_title", null).eq("group_manual", false);
+  const { data } = await query
+    .select("group_title,group_manual")
+    .maybeSingle()
+    .throwOnError();
+  return data;
+}
+
+export async function fetchGroups(): Promise<CategoryGroup[]> {
+  const { data, error } = await supabase
+    .from("garden_groups")
+    .select("title,aliases")
+    .order("title");
+  if (error && error.code !== "PGRST205") throw error;
+  return data ?? [];
+}
+export async function manageGroup(
+  operation: string,
+  original: string,
+  destination: string,
+) {
+  await supabase
+    .rpc("garden_manage", { operation, original, destination })
+    .throwOnError();
+}
+export async function transcribe(seed: string, body: string) {
+  await supabase
+    .rpc("garden_transcribe", { seed: String(seed), body })
+    .throwOnError();
 }

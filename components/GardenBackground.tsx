@@ -1,4 +1,7 @@
 "use client";
+import { Account } from "./Owner";
+import {supabase} from "../lib/supabase";
+import type { User } from "@supabase/supabase-js";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { WeatherMode } from "../types/garden";
@@ -69,12 +72,20 @@ const RAIN_DROPS = Array.from({ length: 24 }, (_, i) => ({
 }));
 
 interface GardenBackgroundProps {
+  user:User;
   isExtracting: boolean;
   thoughtsCount: number;
 }
 
-export function GardenBackground({ isExtracting, thoughtsCount }: GardenBackgroundProps) {
+export function GardenBackground({ user,isExtracting, thoughtsCount }: GardenBackgroundProps) {
   const [weatherMode, setWeatherMode] = useState<WeatherMode>("auto");
+  useEffect(()=>{
+    let current=true;
+    void supabase.from("garden_settings").select("weather").eq("user_id",user.id).maybeSingle().then(({data})=>{
+      if(current && data?.weather) setWeatherMode(data.weather);
+    });
+    return ()=>{current=false};
+  },[user.id]);
   const [currentHour, setCurrentHour] = useState<number>(12);
 
   useEffect(() => {
@@ -94,7 +105,9 @@ export function GardenBackground({ isExtracting, thoughtsCount }: GardenBackgrou
 
   const cycleWeatherMode = () => {
     const order: WeatherMode[] = ["auto", "sunny", "golden", "rainy", "night"];
-    setWeatherMode(order[(order.indexOf(weatherMode) + 1) % order.length]);
+    const weather=order[(order.indexOf(weatherMode) + 1) % order.length];
+    setWeatherMode(weather);
+    void supabase.from("garden_settings").upsert({user_id:user.id,weather}).then(({error})=>{if(error)alert("Theme changed for this visit only.")});
   };
 
   const skyGradientClass =
@@ -145,7 +158,7 @@ export function GardenBackground({ isExtracting, thoughtsCount }: GardenBackgrou
     grassColorClass,
     overlay: (
       <>
-        <div className="absolute top-3 right-4 z-30 flex items-center gap-2">
+        <div className="relative px-4 pt-3 z-30 flex flex-wrap justify-end items-center gap-3">
           <button
             type="button"
             onClick={cycleWeatherMode}
@@ -154,6 +167,7 @@ export function GardenBackground({ isExtracting, thoughtsCount }: GardenBackgrou
           >
             {weatherBadgeLabel}
           </button>
+          <Account user={user}/>
         </div>
 
         {effectiveWeather === "night" &&

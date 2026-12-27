@@ -1,6 +1,7 @@
 import { supabase } from "../lib/supabase";
 import {
   normalizeTag,
+  type CategoryGroup,
   type Thought,
   type GardenCategory,
 } from "../types/garden";
@@ -31,6 +32,7 @@ function sources(notes: Thought[]) {
     id: String(t.id),
     content: words(t).slice(0, 1300),
     category: t.collection,
+    group: t.group_title,
     date: t.created_at,
   }));
 }
@@ -48,13 +50,17 @@ export async function generate(
     ? result.text.trim().slice(0, 1500)
     : "";
 }
-async function nearest(vec: number[] | null, skip = "") {
+async function nearest(vec: number[] | null, skip = "", images = false) {
   const scores = new Map<string, number>();
   if (vec) {
-    const { data } = await supabase.rpc("garden_match", {
-      vec,
-      skip_id: String(skip),
+    const params = { vec, skip_id: String(skip) };
+    let result = await supabase.rpc("garden_match_entries", {
+      ...params,
+      images,
     });
+    if (result.error?.code === "PGRST202")
+      result = await supabase.rpc("garden_match", params);
+    const { data } = result;
     for (const row of data ?? []) scores.set(row.id, row.score);
   }
   return scores;
@@ -77,7 +83,10 @@ export async function organize(
   categories: GardenCategory[],
   skip = "",
   image = false,
+  registry: CategoryGroup[] = [],
+  manual = false,
 ) {
+  pool = pool.filter((t) => !t.image_url && !t.merged_into);
   const unchanged = pool.find(
     (t) =>
       t.content === content &&
@@ -88,9 +97,11 @@ export async function organize(
     !unchanged.image_url &&
     !unchanged.merged_into &&
     unchanged.id !== skip &&
-    !image
+    !image &&
+    !manual
   ) {
     return {
+      group_title: null,
       tag: unchanged.collection || "general",
       vec: null,
       roots: [],
@@ -117,10 +128,11 @@ export async function organize(
     .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.67)
     .sort((a, b) => scores.get(String(b.id))! - scores.get(String(a.id))!)
     .slice(0, 6);
-  const result = await ask("organize", {
+  const result = await ask(manual ? "connect" : "organize", {
     content: content.slice(0, 5000),
     categories: categories.slice(0, 100).map((c) => c.name),
     sources: sources(related),
+    ...(manual ? {} : groupContext(candidates, registry)),
   });
   const tag = typeof result?.tag === "string" ? normalizeTag(result.tag) : "";
   const roots: NonNullable<Thought["roots"]> = [];
@@ -140,24 +152,35 @@ export async function organize(
         revision: target.revision,
       });
   }
-  const match = image
-    ? undefined
-    : duplicate(
-        content,
-        candidates,
-        scores,
-        related.some((t) => String(t.id) === result?.duplicate)
-          ? result.duplicate
-          : null,
-      );
-  return { tag, vec, roots, merged_into: match ? String(match.id) : null };
+  const match =
+    image || manual
+      ? undefined
+      : duplicate(
+          content,
+          candidates,
+          scores,
+          related.some((t) => String(t.id) === result?.duplicate)
+            ? result.duplicate
+            : null,
+        );
+  return {
+    group_title: image ? "" : decision(result, candidates),
+    tag,
+    vec,
+    roots,
+    merged_into: match ? String(match.id) : null,
+  };
 }
 export async function search(query: string, pool: Thought[]) {
   const local = localMatches(query, pool);
   const dated = /\blast month\b/i.test(query);
   const scores = dated
     ? new Map<string, number>()
-    : await nearest(await ask("embed", query.slice(0, 600)));
+    : await nearest(
+        await ask("embed", query.slice(0, 600)),
+        "",
+        !!pool[0]?.image_url,
+      );
   const ranked = pool
     .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.64)
     .sort((a, b) => scores.get(String(b.id))! - scores.get(String(a.id))!);
@@ -178,4 +201,76 @@ export async function search(query: string, pool: Thought[]) {
       ? result.text.slice(0, 1000)
       : "";
   return { matches, answer };
+}
+
+function groupContext(pool: Thought[], registry: CategoryGroup[]) {
+  const groups = new Map<string, string>();
+  for (const t of [...pool].sort(
+    (a, b) => Number(!!b.group_manual) - Number(!!a.group_manual),
+  )) {
+    if (t.group_title && !groups.has(t.group_title))
+      groups.set(t.group_title, t.content.slice(0, 60));
+    if (groups.size >= 25) break;
+  }
+  return {
+    existing: registry.slice(0, 65).map((g) => [g.title, g.aliases.slice(-3)]),
+    corrections: pool
+      .filter((t) => t.group_manual && t.group_title)
+      .slice(0, 12)
+      .map((t) => [t.content.slice(0, 120), t.group_title]),
+    groups: [...groups],
+    recent: pool.slice(0, 5).map((t) => t.content.slice(0, 120)),
+  };
+}
+
+// null means pending (provider failure); empty string requests manual organization.
+function decision(
+  value: { group?: unknown; confidence?: unknown } | null,
+  pool: Thought[],
+) {
+  if (!value || value.group === undefined) return null;
+  if (
+    typeof value.group !== "string" ||
+    typeof value.confidence !== "number" ||
+    value.confidence < 0.85 ||
+    value.confidence > 1
+  )
+    return "";
+  const title = value.group.trim().replace(/\s+/g, " ");
+  if (
+    !title ||
+    title.length > 80 ||
+    title === "-" ||
+    /^(needs organization|general|miscellaneous|uncategorized|other)$/i.test(
+      title,
+    )
+  )
+    return "";
+  return (
+    pool.find((t) => t.group_title?.toLowerCase() === title.toLowerCase())
+      ?.group_title ?? title
+  );
+}
+
+export async function classifyBatch(
+  batch: Thought[],
+  pool: Thought[],
+  registry: CategoryGroup[],
+) {
+  const result = await ask("group", {
+    ...groupContext(pool, registry),
+    entries: batch.map((t, number) => ({
+      number,
+      previous: t.previous_group,
+      content: t.content.slice(0, 1000),
+    })),
+  });
+  if (!Array.isArray(result?.entries)) return [];
+  return batch.flatMap((t, number) => {
+    const rows = result.entries.filter(
+      (r: { number: number }) => r?.number === number,
+    );
+    const title = rows.length === 1 ? decision(rows[0], pool) : null;
+    return title === null ? [] : [{ t, title }];
+  });
 }

@@ -1,8 +1,16 @@
 import { createClient } from "@supabase/supabase-js";
 
+const grouping = `Categorize EVERY entry by meaning, intent and real-world knowledge, even a singleton. Prefer an existing group, including synonyms, aliases and manual examples; manual corrections outweigh inferred patterns. Consolidate equivalent groups consistently across the batch. When none fits create a concise reusable category, not an entry title. Examples, not a fixed taxonomy: Young Sheldon, Gilmore Girls and From (TV series) → TV Series; Interstellar → Movies; New Moon (book) → Books; inspirational sayings → Quotes; personal realizations → Reflections; short film concepts → Story Ideas; grocery reminders → Shopping Lists. Keep distinct projects separate by objective. Use recent context to disambiguate titles. If genuinely unclear return null, never a catch-all. Return group and numeric confidence 0..1.`;
+
 const prompts = {
+  connect:
+    "Return JSON {links:[{id,reason}]}. Using only supplied source IDs, explain up to two strong, non-obvious connections. Do not classify, merge or assign a category.",
+  group:
+    grouping +
+    " Classify each numbered entry consistently across the batch. Return JSON {entries:[{number,group,confidence}]}.",
   organize:
-    "Infer primary subject from meaning, not keywords. Prefer an existing category including synonyms; only invent a broad one or two word category if none fits. Return JSON {tag,concepts:[string],duplicate:string|null,links:[{id,reason}]}. Duplicate must be a source ID expressing exactly the same proposition with no unique detail, changed context, numbers, intent or negation. If uncertain use null. Explain at most two specific non-obvious connections, preferably across categories. Omit weak or duplicate links.",
+    grouping +
+    " Infer primary subject from meaning, not keywords. Prefer an existing category including synonyms; only invent a broad one or two word category if none fits. Return JSON {group,confidence,tag,concepts:[string],duplicate:string|null,links:[{id,reason}]}. Duplicate must be a source ID expressing exactly the same proposition with no unique detail, changed context, numbers, intent or negation. If uncertain use null. Explain at most two specific non-obvious connections, preferably across categories. Omit weak or duplicate links.",
   answer:
     "Select only sources that genuinely address the topic or intent, excluding incidental similarity. Return JSON {ids:string[],text:string}. ids are exact matching source IDs in supplied order. For a question give a concise answer using ONLY these matches; if unsupported or not a question use empty text. Never invent information. Do not include citations.",
   synthesis:
@@ -23,11 +31,20 @@ export async function POST(req: Request) {
         auth: { persistSession: false },
       },
     );
-    const { data: owner } = await db.rpc("garden_owner");
-    if (owner !== true) return new Response(null, { status: 403 });
+    if (Number(req.headers.get("content-length")) > 96000)
+      return new Response(null, { status: 413 });
+    const { data: allowed, error } = await db.rpc("garden_take_ai");
+    if (error) return new Response(null, { status: 403 });
+    if (allowed !== true)
+      return new Response(null, {
+        status: 429,
+        headers: { "Retry-After": "60" },
+      });
     const raw = await req.text();
-    if (raw.length > 30000) return new Response(null, { status: 413 });
+    if (raw.length > 48000) return new Response(null, { status: 413 });
     const { action, input } = JSON.parse(raw);
+    if (typeof action !== "string" || input == null)
+      return new Response(null, { status: 400 });
     const signal = AbortSignal.timeout(10000);
     let result;
     if (
@@ -89,7 +106,9 @@ export async function POST(req: Request) {
       if (!response.ok) throw Error();
       result = JSON.parse((await response.json()).choices[0].message.content);
     } else return new Response(null, { status: 503 });
-    return Response.json(result);
+    return Response.json(result, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch {
     return new Response(null, { status: 502 });
   }

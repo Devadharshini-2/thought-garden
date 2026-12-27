@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const browser = await chromium.launchPersistentContext("",{channel:"chrome",headless:true,colorScheme:"dark"});
 const port = 3467;
 const server = spawn(
   process.execPath,
@@ -26,7 +26,24 @@ try {
     server.on("exit", () => reject(Error("Server stopped")));
     setTimeout(() => reject(Error("Server timeout")), 30000).unref();
   });
-  const page = await browser.newPage({colorScheme:"dark"});
+  const page = await browser.newPage();
+  // Stub only the external OCR worker; exercise actual file upload, storage and UI paths.
+  await page.addInitScript(() => {
+    window.Worker = class {
+      postMessage(job) {
+        queueMicrotask(() =>
+          this.onmessage({
+            data: {
+              ...job,
+              status: "resolve",
+              data: { text: "A bright new day" },
+            },
+          }),
+        );
+      }
+      terminate() {}
+    };
+  });
   const alerts = [];
   page.on("dialog", async (d) => {
     alerts.push(d.message());
@@ -35,27 +52,96 @@ try {
   page.on("pageerror", (e) => console.error(e.message));
   page.setDefaultTimeout(8000);
   const notes = [];
+  const settings = {};
+  let registered = false,
+    recovered = false,
+    updated = false;
+  const account = {
+    id: "owner",
+    aud: "authenticated",
+    email: "owner@example.test",
+  };
+  let grouping = false;
   const category = { id: "1", name: "general" };
   const base = "http://127.0.0.1:" + port;
   await page.route("**/*", async (route) => {
     const req = route.request(),
       url = new URL(req.url()),
       path = url.pathname;
+    if (grouping && url.pathname === "/api/garden") {
+      const { action, input } = req.postDataJSON();
+      if (action === "embed") return route.fulfill({ json: [1, 0] });
+      if (action === "answer")
+        return route.fulfill({ json: { ids: ["3"], text: "" } });
+      if (action === "group")
+        return route.fulfill({
+          json: {
+            entries: input.entries.map(({ number, content }) => ({
+              number,
+              group:
+                content === "From"
+                  ? "TV Shows"
+                  : content === "A bright new day"
+                    ? "Quotes"
+                    : "Movies",
+              confidence: content === "From" ? 0.4 : 0.98,
+            })),
+          },
+        });
+      if (action === "organize")
+        return route.fulfill({
+          json: { group: "Movies", confidence: 0.99, tag: "general" },
+        });
+    }
     if (url.origin === base)
       return path === "/api/garden"
         ? route.fulfill({ status: 503 })
         : route.continue();
+    if (path.includes("/storage/v1/object/sign/"))
+      return route.fulfill({
+        json: [{ path: "file.png", signedURL: "/object/sign/fixture.png" }],
+      });
+    if (path.includes("/storage/v1/object/"))
+      return route.fulfill({ json: { Key: "file.png" } });
     const body = req.postData() ? req.postDataJSON() : {};
     const reply = (json) =>
       route.fulfill({ json, headers: { "access-control-allow-origin": "*" } });
+    if (path.endsWith("/signup")) {
+      registered = body.email === account.email;
+      return reply(account);
+    }
+    if (path.endsWith("/recover")) {
+      recovered = body.email === account.email;
+      return reply({});
+    }
+    if (path.endsWith("/user")) {
+      if (req.method() === "PUT") updated = body.password === "replacement";
+      return reply(account);
+    }
+    if (path.endsWith("/logout")) return reply({});
+    if (path.endsWith("/garden_settings")) {
+      if (req.method() === "POST") Object.assign(settings, body);
+      return reply([settings]);
+    }
     if (path.endsWith("/token"))
       return reply({
         access_token: "fixture",
         refresh_token: "fixture",
         expires_in: 3600,
         token_type: "bearer",
-        user: { id: "owner", aud: "authenticated" },
+        user: account,
       });
+    if (grouping && path.endsWith("/garden_match_entries"))
+      return reply([{ id: "3", score: 0.91 }]);
+    if (path.endsWith("/garden_manage")) {
+      for (const t of notes)
+        if (t.group_title === body.original)
+          Object.assign(t, {
+            group_title: body.destination,
+            group_manual: true,
+          });
+      return reply(null);
+    }
     if (path.endsWith("/garden_owner")) return reply(true);
     if (path.endsWith("/categories")) return reply([category]);
     if (path.endsWith("/garden_edit")) {
@@ -76,6 +162,15 @@ try {
           created_at: new Date().toISOString(),
         };
         notes.unshift(note);
+        if (note.image_url)
+          notes.unshift({
+            id: "ocr",
+            content: note.extracted_text,
+            created_at: note.created_at,
+            source_image_id: note.id,
+            group_title: null,
+            revision: 0,
+          });
         return reply(note);
       }
       if (req.method() === "PATCH") return reply(Object.assign(notes[i], body));
@@ -85,16 +180,70 @@ try {
     return reply([]);
   });
   await page.goto(base);
+  await page.getByText("create account", { exact: true }).click();
+  await page.getByLabel("email", { exact: true }).fill(account.email);
+  await page.getByLabel("password", { exact: true }).fill("test-password");
+  await page.getByLabel("show password").check();
+  assert.equal(
+    await page.getByLabel("password", { exact: true }).getAttribute("type"),
+    "text",
+  );
+  await page.getByText("create account", { exact: true }).click();
+  await page.getByText(/Check your inbox to confirm/).waitFor();
+  assert.ok(registered);
+  await page.getByText("back to sign in").click();
+  await page.getByText("forgot password?").click();
+  await page.getByLabel("email", { exact: true }).fill(account.email);
+  await page.getByText("send reset link").click();
+  await page.getByText(/If this address/).waitFor();
+  assert.ok(recovered);
+  await page.getByText("back to sign in").click();
   await page.locator("input[type=email]").fill("owner@example.test");
   await page.locator("input[type=password]").fill("fixture");
   await page.getByText("sign in", { exact: true }).click();
   const input = page.getByPlaceholder(/plant a thought/);
+  await input.waitFor();
+  for (const width of [320, 375, 768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    const theme = await page.getByTitle(/switch garden sky/).boundingBox();
+    const profile = await page
+      .locator("summary")
+      .filter({ hasText: "account" })
+      .boundingBox();
+    assert.ok(
+      theme.x + theme.width <= profile.x || theme.y + theme.height <= profile.y,
+    );
+    assert.ok(
+      await page
+        .locator("section")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    );
+    assert.ok(
+      await page
+        .locator("nav")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+  }
+  const manifest = await page.evaluate(async () =>
+    (await fetch(document.querySelector("link[rel=manifest]").href)).json(),
+  );
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.icons.length, 2);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  const cdp=await page.context().newCDPSession(page);
+  const install=await cdp.send("Page.getInstallabilityErrors");
+  assert.deepEqual(install.installabilityErrors,[]);
+  assert.deepEqual(await page.evaluate(()=>caches.keys()),[]);
   const plant = async () => {
     await input.fill("Practice daily");
     await input.press("Enter");
     await input.waitFor();
   };
   await plant();
+  const pending = page.getByRole("button", { name: /Needs organization/ });
+  await pending.click();
   await page.getByText("Practice daily", { exact: true }).first().waitFor();
   await page.getByTitle("Favourite", { exact: true }).click();
   await page
@@ -103,6 +252,7 @@ try {
     .waitFor();
   assert.equal(notes[0].is_favourite, true);
   await plant();
+  await page.getByText("garden", { exact: true }).first().click();
   await page.locator("summary").filter({ hasText: "merged originals" }).click();
   await page.getByText("restore separately").click();
   await page
@@ -110,37 +260,64 @@ try {
     .filter({ hasText: "merged originals" })
     .waitFor({ state: "hidden" });
   assert.equal(notes[0].merged_into, null);
-  await page.getByText("Practice daily", { exact: true }).first().click();
+  await pending.click();
+  await page
+    .locator("article")
+    .getByText("Practice daily", { exact: true })
+    .first()
+    .click();
   await page.locator("textarea").fill("Practice each morning");
   await page.getByText("save changes", { exact: true }).click();
   await page.getByText("Practice each morning", { exact: true }).waitFor();
-  await page.evaluate(() => {
-    const key = Object.keys(localStorage).find(k => k.startsWith("garden-daily:") && !k.endsWith(":recent"));
-    localStorage.setItem(key, JSON.stringify({
-      date: new Date().toDateString(), seed: "1", ids: ["1", "2"],
-      revisions: [0, 0], text: "A morning practice plan",
-    }));
-  });
+  settings.daily = {
+    date: new Date().toDateString(),
+    seed: "1",
+    ids: ["1", "2"],
+    revisions: [0, 0],
+    text: "A morning practice plan",
+  };
   await page.reload();
   const seed = page.getByRole("button", { name: /forgotten seed/i });
   const crossover = page.locator("details").filter({ hasText: "AI crossover" });
+  await page.setViewportSize({ width: 360, height: 740 });
   await crossover.locator("summary").click();
+  assert.equal(await crossover.locator("summary .truncate").isVisible(), false);
+  assert.ok(await crossover.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1200, height: 800 });
   for (const card of [seed, crossover]) {
-    const border = await card.evaluate(el => getComputedStyle(el).borderTopColor);
-    assert.equal(border, card === seed ? "rgb(78, 110, 73)" : "rgb(128, 97, 32)");
-    for (const item of [card, ...await card.locator("strong, summary, p, button").all()]) {
-      assert.equal(await item.evaluate(el => getComputedStyle(el).color), "rgb(31, 26, 23)");
+    const border = await card.evaluate(
+      (el) => getComputedStyle(el).borderTopColor,
+    );
+    assert.equal(
+      border,
+      card === seed ? "rgb(78, 110, 73)" : "rgb(128, 97, 32)",
+    );
+    for (const item of [
+      card,
+      ...(await card.locator("strong, summary, p, button").all()),
+    ]) {
+      assert.equal(
+        await item.evaluate((el) => getComputedStyle(el).color),
+        "rgb(31, 26, 23)",
+      );
     }
   }
   await crossover.locator("summary").click();
+  await pending.click();
   await page.getByTitle("Delete", { exact: true }).first().click();
   await page
+    .locator("article")
     .getByText("Practice each morning", { exact: true })
     .waitFor({ state: "hidden" });
   assert.equal(notes.length, 1);
-  assert.equal(await page.locator("body").evaluate(el=>getComputedStyle(el).color),"rgb(31, 26, 23)");
+  assert.equal(
+    await page.locator("body").evaluate((el) => getComputedStyle(el).color),
+    "rgb(31, 26, 23)",
+  );
   await page.getByRole("button", { name: /semantic search/i }).click();
-  await page.getByLabel("Search all thoughts and images").fill("Practice");
+  await page
+    .getByLabel("Search all thoughts and extracted text")
+    .fill("Practice");
   await page.getByRole("button", { name: /gather seeds/i }).click();
   const checkbox = page.getByRole("checkbox");
   await checkbox.uncheck();
@@ -153,9 +330,100 @@ try {
   await checkbox.check();
   await page.getByRole("button", { name: /synthesize selected/ }).click();
   await page.getByText(/AI unavailable/).waitFor();
+  grouping = true;
+  notes.splice(
+    0,
+    notes.length,
+    ...["Interstellar", "From"].map((content, i) => ({
+      id: String(i + 1),
+      revision: 0,
+      content,
+      group_title: null,
+      group_manual: false,
+      created_at: new Date().toISOString(),
+    })),
+  );
+  await page.reload();
+  await page.getByRole("button", { name: /Movies.*1/ }).waitFor();
+  await input.fill("Inception");
+  await input.press("Enter");
+  const group = page.locator("article").filter({ hasText: "Movies" });
+  await group.getByRole("button", { name: /Movies.*2/ }).click();
+  assert.equal(await group.getByTitle("Delete").count(), 2);
+  assert.equal(notes.find((t) => t.content === "From").group_title, "");
+  await page.getByText("garden", { exact: true }).click();
+  const search = page.getByPlaceholder(/search garden/);
+  await search.fill("dream heist");
+  await group.getByText("Inception", { exact: true }).waitFor();
+  await group.getByRole("button", { name: /Movies/ }).click();
+  await group.getByText("Interstellar", { exact: true }).waitFor();
+  await group.getByLabel("Actions for Inception").click();
+  await group.getByRole("button",{name:"pin note",exact:true}).click();
+  await group.getByText("unpin", { exact: true }).waitFor({state:"attached"});
+  if(!await group.getByLabel("Move Inception").isVisible()) await group.getByLabel("Actions for Inception").click();
+  assert.equal(notes[0].is_pinned, true);
+  await group.getByLabel("Move Inception").selectOption("pending");
+  await group.waitFor({ state: "hidden" });
+  assert.equal(notes[0].group_manual, true);
+  await search.fill("");
+  await pending.click();
+  await page.getByLabel("Actions for Inception").click();
+  await page.getByLabel("Move Inception").selectOption("#Movies");
+  await group.getByRole("button", { name: /Movies.*2/ }).waitFor();
+  await group.getByRole("button", { name: /Movies.*2/ }).click();
+  await group.getByText("Inception", { exact: true }).click();
+  await page.locator("textarea").fill("Inception (2010)");
+  await page.getByText("save changes", { exact: true }).click();
+  await group.getByText("Inception (2010)", { exact: true }).waitFor();
+  await group.getByTitle("Delete").first().click();
+  await group.getByRole("button", { name: /Movies.*1/ }).waitFor();
+  await page.getByText("manage categories", { exact: true }).click();
+  await page
+    .getByLabel("Manage category", { exact: true })
+    .selectOption("Movies");
+  await page.getByLabel("Category name").fill("Films");
+  await page.getByRole("button", { name: "rename to Films" }).click();
+  await page.getByRole("button", { name: /Films.*1/ }).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: /Films.*1/ }).waitFor();
+  await page.getByText("category: Auto-categorize", { exact: true }).click();
+  await page.getByLabel("Capture category").selectOption("Films");
+  await input.fill("A manual choice");
+  await input.press("Enter");
+  await page.getByRole("button", { name: /Films.*2/ }).waitFor();
+  assert.equal(notes[0].group_manual, true);
+  const file = {
+    name: "quote.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("fixture"),
+  };
+  await page.locator("input[type=file]").setInputFiles(file);
+  await page.getByAltText("Uploaded image").waitFor();
+  await page.getByText("garden", { exact: true }).click();
+  await page.getByRole("button", { name: /Quotes.*1/ }).waitFor();
+  assert.equal(await page.getByAltText("Uploaded image").count(), 0);
+  await page.getByText("home", { exact: true }).click();
+  await page.locator("input[type=file]").setInputFiles(file);
+  await page.getByAltText("Uploaded image").waitFor();
+  assert.equal(notes.filter((t) => t.source_image_id).length, 1);
+  assert.equal(notes.filter((t) => t.image_url).length, 1);
+  await page.locator("summary").filter({ hasText: "account" }).click();
+  await page.getByText("sign out", { exact: true }).click();
+  await page.getByText("sign in", { exact: true }).waitFor();
+  assert.equal(await page.locator("article").count(), 0);
+  await page.goto("about:blank");
+  await page.goto(
+    base +
+      "/#access_token=fixture&refresh_token=fixture&expires_in=3600&token_type=bearer&type=recovery",
+  );
+  await page.getByText("set new password", { exact: true }).waitFor();
+  await page.getByLabel("password", { exact: true }).fill("replacement");
+  await page.getByText("set new password", { exact: true }).click();
+  await input.waitFor();
+  assert.ok(updated);
   assert.deepEqual(alerts, []);
   console.log(
-    "Passed: fixture login, non-AI capture, favourite, duplicate, restore, edit, reload, delete, Workbench selection and fallback",
+    "Passed: fixture registration, recovery, login, logout, responsive layout, browser PWA installability, pinning, image upload and repeated OCR, non-AI capture, favourite, duplicate, restore, edit, reload, delete, Workbench fallback, migration, ambiguous input, semantic parent lookup, moving and editing grouped entries",
   );
 } finally {
   server.kill();

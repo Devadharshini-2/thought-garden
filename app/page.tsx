@@ -5,29 +5,31 @@ import { ExploreWorkbench } from "../components/ExploreWorkbench";
 import { GardenBackground } from "../components/GardenBackground";
 import { Navigation } from "../components/Navigation";
 import { ThoughtCapture } from "../components/ThoughtCapture";
-import { ThoughtCard } from "../components/ThoughtCard";
+import { CategoryMenu } from "../components/CategoryMenu";
+import { NoteCard, groupNotes } from "../components/NoteCard";
 import { ThoughtEditor } from "../components/ThoughtEditor";
 import { useCategories } from "../hooks/useCategories";
 import { useThoughts } from "../hooks/useThoughts";
-import { normalizeTag, Thought } from "../types/garden";
+import { Thought } from "../types/garden";
 
 import { Recommendations } from "../components/Recommendations";
 import { useSearch } from "../hooks/useSearch";
+import type { User } from "@supabase/supabase-js";
 import { Owner } from "../components/Owner";
 export default function HomePage() {
-  return (
-    <Owner>
-      <Garden />
-    </Owner>
-  );
+  return <Owner>{(user) => <Garden user={user} />}</Owner>;
 }
-function Garden() {
+function Garden({ user }: { user: User }) {
   const [activeTab, setActiveTab] = useState("home.");
   const [searchQuery, setSearchQuery] = useState("");
   const [archive, setThoughts] = useState<Thought[]>([]);
   const thoughts = useMemo(
     () => archive.filter((t) => !t.merged_into),
     [archive],
+  );
+  const textPool = useMemo(
+    () => thoughts.filter((t) => !t.image_url),
+    [thoughts],
   );
   const merged = archive.filter((t) => t.merged_into);
 
@@ -37,12 +39,9 @@ function Garden() {
     setSavedCollections,
     manualCategory,
     setManualCategory,
-    activeTagFilter,
-    setActiveTagFilter,
     activeCollectionFilter,
     setActiveCollectionFilter,
     allCategories,
-    gardenTags,
     gardenCollections,
     createCollection,
   } = useCategories(thoughts);
@@ -59,14 +58,16 @@ function Garden() {
     setRootConnections,
     modalConnections,
     isCheckingModalLinks,
+    registry,
+    manage,
     undoMerge,
+    moveEntry,
     saveGenerated,
     editingThought,
     setEditingThought,
     editContent,
     setEditContent,
-    editCategory,
-    setEditCategory,
+
     editCollectionIds,
     toggleEditCollection,
     handleCreateAndAssignCollection,
@@ -75,6 +76,7 @@ function Garden() {
     handleImageUpload,
 
     handleSaveAsSeparateTextNote,
+    togglePin,
     toggleFavourite,
     deleteThought,
     openEditModal,
@@ -94,6 +96,7 @@ function Garden() {
   });
 
   const gardenScene = GardenBackground({
+    user,
     isExtracting,
     thoughtsCount: thoughts.length,
   });
@@ -110,16 +113,10 @@ function Garden() {
   const scope = useMemo(
     () =>
       thoughts.filter((t) => {
-        const catName =
-          normalizeTag(t.category?.name || t.collection || "general") ||
-          "general";
-
-        if (activeTab === "favourites.") return t.is_favourite;
         if (activeTab === "images.") return Boolean(t.image_url);
+        if (t.image_url) return false;
+        if (activeTab === "favourites.") return t.is_favourite;
         if (activeTab === "garden.") {
-          if (t.image_url) return false;
-          if (activeTagFilter !== "all" && catName !== activeTagFilter)
-            return false;
           if (
             activeCollectionFilter !== "all" &&
             !(t.collections || []).some((c) => c.id === activeCollectionFilter)
@@ -129,7 +126,7 @@ function Garden() {
         }
         return true;
       }),
-    [thoughts, activeTab, activeTagFilter, activeCollectionFilter],
+    [thoughts, activeTab, activeCollectionFilter],
   );
   const {
     matches: filteredThoughts,
@@ -137,10 +134,35 @@ function Garden() {
     busy,
   } = useSearch(scope, searchQuery);
 
+  const occupied = new Set(
+    archive.flatMap((t) =>
+      !t.image_url && t.group_title ? [t.group_title] : [],
+    ),
+  );
+  const titles = [
+    ...new Set([...registry.map((g) => g.title), ...occupied]),
+  ].sort((a, b) => a.localeCompare(b));
+  const categoryMenu = (
+    <CategoryMenu
+      key={activeTab}
+      titles={titles}
+      selected={manualCategory}
+      select={setManualCategory}
+      manage={manage}
+      busy={isSaving || isLoading}
+      occupied={occupied}
+      capture={activeTab === "home."}
+    />
+  );
+  const notes = groupNotes(
+    searchQuery.trim()
+      ? filteredThoughts
+      : [...filteredThoughts].sort(
+          (a, b) => Number(!!b.is_pinned) - Number(!!a.is_pinned),
+        ),
+  );
   const visibleThoughts =
-    activeTab === "home." && !searchQuery.trim()
-      ? filteredThoughts.slice(0, 4)
-      : filteredThoughts;
+    activeTab === "home." && !searchQuery.trim() ? notes.slice(0, 4) : notes;
 
   return (
     <main
@@ -148,20 +170,19 @@ function Garden() {
     >
       {gardenScene.overlay}
 
-      <div className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 pt-10 pb-24 flex flex-col md:flex-row items-center md:items-start justify-center gap-8 md:gap-12">
+      <div className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 pt-3 pb-24 flex flex-col md:flex-row items-center md:items-start justify-center gap-4 md:gap-10">
         <Navigation
           activeTab={activeTab}
           onSelectTab={(tabId) => {
             setActiveTab(tabId);
-            setActiveTagFilter("all");
             setActiveCollectionFilter("all");
             setSearchQuery("");
           }}
         />
 
-        <section className="w-full max-w-3xl bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] flex flex-col h-[520px] justify-between overflow-hidden">
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8] shrink-0">
-            <div className="flex items-center gap-2 shrink-0">
+        <section className="text-[#1F1A17] min-w-0 w-full max-w-3xl bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] flex flex-col h-[clamp(400px,70dvh,640px)] justify-between overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-2 sm:px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8] shrink-0">
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
               <span className="w-3.5 h-3.5 rounded-full bg-[#E88D72] border-2 border-black" />
               <span className="w-3.5 h-3.5 rounded-full bg-[#F6C344] border-2 border-black" />
               <span className="w-3.5 h-3.5 rounded-full bg-[#8BBF78] border-2 border-black" />
@@ -172,7 +193,7 @@ function Garden() {
                 semantic search
               </span>
             ) : activeTab !== "home." ? (
-              <div className="flex-1 max-w-xs relative">
+              <div className="flex-1 min-w-0 max-w-xs relative">
                 <input
                   type="text"
                   value={searchQuery}
@@ -193,7 +214,8 @@ function Garden() {
             ) : (
               <div className="flex items-center gap-3 font-mono text-xs text-[#5C534E]">
                 <span className="hidden sm:inline">
-                  {thoughts.length} {thoughts.length === 1 ? "seed" : "seeds"} planted
+                  {thoughts.length} {thoughts.length === 1 ? "seed" : "seeds"}{" "}
+                  planted
                 </span>
                 <button
                   type="button"
@@ -210,7 +232,7 @@ function Garden() {
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4">
             {isExtracting ? (
               <div className="h-full flex flex-col items-center justify-center text-center gap-2">
                 <span className="text-3xl animate-bounce">🔍</span>
@@ -227,40 +249,50 @@ function Garden() {
               </div>
             ) : activeTab === "explore." ? (
               <ExploreWorkbench
-                pool={thoughts}
+                pool={textPool}
                 save={saveGenerated}
                 formatTimestamp={formatTimestamp}
+                onOpenGroup={(title) => {
+                  setActiveTab("garden.");
+                  setActiveCollectionFilter("all");
+                  setSearchQuery(title);
+                }}
                 onOpenThought={openEditModal}
               />
             ) : (
               <>
+                {activeTab === "garden." && categoryMenu}
                 {activeTab === "home." && (
                   <Recommendations
-                    pool={thoughts}
+                    userId={user.id}
+                    pool={textPool}
                     open={openEditModal}
                     save={saveGenerated}
                   />
                 )}
-                {merged.length > 0 && (
-                  <details className="font-mono text-xs mb-3">
-                    <summary>merged originals ({merged.length}) · undo</summary>
-                    {merged.map((t) => (
-                      <div key={t.id} className="p-2 border-b">
-                        {t.content} →{" "}
-                        {
-                          thoughts.find((n) => String(n.id) === t.merged_into)
-                            ?.content
-                        }{" "}
-                        <button
-                          className="underline"
-                          onClick={() => undoMerge(t.id)}
-                        >
-                          restore separately
-                        </button>
-                      </div>
-                    ))}
-                  </details>
-                )}
+                {activeTab === "garden." &&
+                  !searchQuery.trim() &&
+                  merged.length > 0 && (
+                    <details className="font-mono text-xs mb-3 text-[#5C534E]">
+                      <summary className="cursor-pointer">
+                        merged originals ({merged.length}) · undo
+                      </summary>
+                      {merged.map((t) => (
+                        <div key={t.id} className="p-2 border-b">
+                          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                            {t.content}
+                          </p>
+                          {formatTimestamp(t.created_at)} ·{" "}
+                          <button
+                            className="underline"
+                            onClick={() => undoMerge(t.id)}
+                          >
+                            restore separately
+                          </button>
+                        </div>
+                      ))}
+                    </details>
+                  )}
                 {busy && (
                   <p className="font-mono text-xs">searching by meaning…</p>
                 )}
@@ -283,7 +315,7 @@ function Garden() {
                         ✕
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
                       {rootConnections.map((rc) => (
                         <div
                           key={rc.thought.id}
@@ -291,13 +323,6 @@ function Garden() {
                           className="bg-white border border-black rounded-xl p-2.5 cursor-pointer hover:bg-[#FFFDF7] flex flex-col gap-1"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="font-mono text-[10px] font-bold text-[#4E6E49]">
-                              {normalizeTag(
-                                rc.thought.category?.name ||
-                                  rc.thought.collection ||
-                                  "general",
-                              )}
-                            </span>
                             <span className="font-mono text-[10px] text-[#5C534E]">
                               {
                                 formatTimestamp(rc.thought.created_at).split(
@@ -318,86 +343,51 @@ function Garden() {
                   </div>
                 )}
 
-                {activeTab === "garden." &&
-                  (gardenTags.length > 0 || gardenCollections.length > 0) && (
-                    <div className="mb-4 flex flex-col gap-2">
-                      {gardenTags.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
-                            categories:
-                          </span>
+                {activeTab === "garden." && gardenCollections.length > 0 && (
+                  <div className="mb-4 flex flex-col gap-2">
+                    {gardenCollections.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
+                          collections:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveCollectionFilter("all")}
+                          className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                            activeCollectionFilter === "all"
+                              ? "bg-[#E5E0FA] text-[#1F1A17]"
+                              : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                          }`}
+                        >
+                          all
+                        </button>
+                        {gardenCollections.map(({ collection, count }) => (
                           <button
+                            key={collection.id}
                             type="button"
-                            onClick={() => setActiveTagFilter("all")}
+                            onClick={() =>
+                              setActiveCollectionFilter(collection.id)
+                            }
                             className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                              activeTagFilter === "all"
-                                ? "bg-[#F6C344] text-[#1F1A17]"
-                                : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                            }`}
-                          >
-                            all
-                          </button>
-                          {gardenTags.map(([tagName, count]) => (
-                            <button
-                              key={tagName}
-                              type="button"
-                              onClick={() => setActiveTagFilter(tagName)}
-                              className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                                activeTagFilter === tagName
-                                  ? "bg-[#F6C344] text-[#1F1A17]"
-                                  : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                              }`}
-                            >
-                              {tagName} ({count})
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {gardenCollections.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
-                            collections:
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveCollectionFilter("all")}
-                            className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                              activeCollectionFilter === "all"
+                              activeCollectionFilter === collection.id
                                 ? "bg-[#E5E0FA] text-[#1F1A17]"
                                 : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
                             }`}
                           >
-                            all
+                            📦 {collection.name} ({count})
                           </button>
-                          {gardenCollections.map(({ collection, count }) => (
-                            <button
-                              key={collection.id}
-                              type="button"
-                              onClick={() =>
-                                setActiveCollectionFilter(collection.id)
-                              }
-                              className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                                activeCollectionFilter === collection.id
-                                  ? "bg-[#E5E0FA] text-[#1F1A17]"
-                                  : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                              }`}
-                            >
-                              📦 {collection.name} ({count})
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {activeTab === "home." && visibleThoughts.length > 0 && (
                   <div className="flex items-center justify-between mb-3">
                     <span className="font-mono text-xs font-bold text-[#5C534E]">
-                      recent thoughts ({visibleThoughts.length} of{" "}
-                      {thoughts.length})
+                      recent notes ({visibleThoughts.length} of {notes.length})
                     </span>
-                    {thoughts.length > 4 && (
+                    {notes.length > 4 && (
                       <button
                         type="button"
                         onClick={() => setActiveTab("garden.")}
@@ -431,40 +421,28 @@ function Garden() {
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {[...visibleThoughts]
-                      .sort((a, b) =>
-                        searchQuery
-                          ? (a.collection || "").localeCompare(
-                              b.collection || "",
-                            )
-                          : 0,
-                      )
-                      .map((thought, i, list) => (
-                        <React.Fragment key={thought.id}>
-                          {searchQuery &&
-                            list[i - 1]?.collection !== thought.collection && (
-                              <b className="col-span-full font-mono text-xs">
-                                {thought.collection}
-                              </b>
-                            )}
-                          <div>
-                            {answer && visibleThoughts.indexOf(thought) < 8 && (
-                              <span className="font-mono text-xs">
-                                source [{visibleThoughts.indexOf(thought) + 1}]
-                              </span>
-                            )}
-                            <ThoughtCard
-                              key={thought.id}
-                              thought={thought}
-                              formatTimestamp={formatTimestamp}
-                              onOpen={openEditModal}
-                              onToggleFavourite={toggleFavourite}
-                              onDelete={deleteThought}
-                            />
-                          </div>
-                        </React.Fragment>
-                      ))}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {visibleThoughts.map((entries) => (
+                      <NoteCard
+                        key={JSON.stringify([
+                          activeTab,
+                          searchQuery,
+                          entries[0].image_url
+                            ? entries[0].id
+                            : entries[0].group_title || "pending",
+                        ])}
+                        entries={entries}
+                        titles={titles}
+                        pool={textPool}
+                        searching={!!searchQuery.trim()}
+                        move={moveEntry}
+                        formatTimestamp={formatTimestamp}
+                        onOpen={openEditModal}
+                        togglePin={togglePin}
+                        onToggleFavourite={toggleFavourite}
+                        onDelete={deleteThought}
+                      />
+                    ))}
                   </div>
                 )}
               </>
@@ -472,21 +450,27 @@ function Garden() {
           </div>
 
           {activeTab === "home." && (
-            <ThoughtCapture
-              thoughtText={thoughtText}
-              onChangeThoughtText={setThoughtText}
-              manualCategory={manualCategory}
-              onChangeManualCategory={setManualCategory}
-              allCategories={allCategories}
-              routingNotice={routingNotice}
-              isSaving={isLoading || isSaving}
-              isExtracting={isExtracting}
-              isListening={isListening}
-              fileInputRef={fileInputRef}
-              onSubmit={handleSaveThought}
-              onImageUpload={handleImageUpload}
-              onVoiceInput={handleVoiceInput}
-            />
+            <>
+              <div className="px-4 sm:px-8 pt-2 max-h-40 overflow-y-auto shrink-0">
+                {categoryMenu}
+              </div>
+              <ThoughtCapture
+                thoughtText={thoughtText}
+                onChangeThoughtText={setThoughtText}
+                routingNotice={routingNotice}
+                isSaving={isLoading || isSaving}
+                isExtracting={isExtracting}
+                isListening={isListening}
+                fileInputRef={fileInputRef}
+                onSubmit={async (e) => {
+                  if (await handleSaveThought(e)) setManualCategory("");
+                }}
+                onImageUpload={async (e) => {
+                  if (await handleImageUpload(e)) setManualCategory("");
+                }}
+                onVoiceInput={handleVoiceInput}
+              />
+            </>
           )}
         </section>
       </div>
@@ -496,8 +480,7 @@ function Garden() {
         editingThought={editingThought}
         editContent={editContent}
         onChangeEditContent={setEditContent}
-        editCategory={editCategory}
-        onChangeEditCategory={setEditCategory}
+
         allCollections={savedCollections}
         selectedCollectionIds={editCollectionIds}
         onToggleCollection={toggleEditCollection}

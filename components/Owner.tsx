@@ -1,114 +1,208 @@
 "use client";
 import { useEffect, useState } from "react";
+import type { User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 
-export function Owner({ children }: { children: React.ReactNode }) {
-  const [ready, setReady] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [visible, setVisible] = useState(false);
-  const [message, setMessage] = useState("opening garden…");
-  useEffect(() => {
-    let version = 0;
-    const { data } = supabase.auth.onAuthStateChange((_, session) => {
-      const current = ++version;
-      if (!session) {
-        setReady(false);
-        setMessage("private garden");
-        return;
-      }
-      setTimeout(async () => {
-        const result = await supabase.rpc("garden_owner");
-        if (current !== version) return;
-        setReady(result.data === true);
-        if (result.error)
-          setMessage("Signed in, but the owner check failed. Check the Supabase connection and migration.");
-        else if (!result.data)
-          setMessage("Signed in, but this account’s UID does not match the garden owner.");
-      }, 0);
-    });
-    return () => {
-      version++;
-      data.subscription.unsubscribe();
-    };
-  }, []);
-  if (ready)
-    return (
-      <>
-        {children}
+type Mode =
+  "sign in" | "create account" | "send reset link" | "set new password";
+
+export function Account({ user }: { user: User }) {
+  return (
+    <details className="relative font-mono text-xs text-[#1F1A17]">
+      <summary className="list-none cursor-pointer bg-[#FFFDF7] font-bold border-2 border-black rounded-full px-3 py-2 shadow-[2px_2px_0px_#000]">
+        account ▾
+      </summary>
+      <div className="absolute right-0 mt-2 w-60 max-w-[85vw] bg-[#FFFDF7] rounded-xl border-2 border-black p-4 shadow-[3px_3px_0px_#000]">
+        <p className="[overflow-wrap:anywhere]">{user.email}</p>
         <button
-          className="fixed z-20 right-3 top-2 text-xs font-mono bg-[#FFFDF7] px-2 rounded-full border"
-          onClick={() =>
-            supabase.auth.signOut({ scope: "local" }).then(({ error }) => {
-              if (error) alert("Could not sign out.");
-              else
-                localStorage.removeItem(
-                  "garden-daily:" + process.env.NEXT_PUBLIC_SUPABASE_URL,
-                );
-            })
-          }
+          className="mt-3 underline font-bold cursor-pointer"
+          onClick={async () => {
+            const { error } = await supabase.auth.signOut({ scope: "local" });
+            if (error) alert("Could not sign out. Please retry.");
+          }}
         >
           sign out
         </button>
-      </>
-    );
+      </div>
+    </details>
+  );
+}
+
+export function Owner({
+  children,
+}: {
+  children: (user: User) => React.ReactNode;
+}) {
+  const [user, setUser] = useState<User | null>();
+  const [mode, setMode] = useState<Mode>("sign in");
+  const [visible, setVisible] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator)
+      void navigator.serviceWorker
+        .register("/sw.js", { updateViaCache: "none" })
+        .catch(() => {});
+    for (const k of Object.keys(localStorage))
+      if (k.startsWith("garden-daily:")) localStorage.removeItem(k);
+    let activeId: string | undefined;
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      // End the old document, including pending OCR and classification, at an account boundary.
+      if (activeId && activeId !== session?.user.id) {
+        setUser(null);
+        location.replace(location.origin + "/");
+        return;
+      }
+      activeId = session?.user.id;
+      if (event === "PASSWORD_RECOVERY") setMode("set new password");
+      if (event === "SIGNED_OUT") {
+        setMode("sign in");
+        setMessage("");
+        setVisible(false);
+      }
+      setUser(session?.user ?? null);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+  if (user && mode !== "set new password")
+    return <div key={user.id}>{children(user)}</div>;
+  const reset = mode === "set new password",
+    forgot = mode === "send reset link",
+    login = mode === "sign in";
+  function change(next: Mode) {
+    setVisible(false);
+    setMode(next);
+    setMessage("");
+  }
   return (
-    <main className="min-h-screen grid place-items-center bg-[#EBF5E6] text-[#1F1A17] p-4">
-      <form
-        className="grid w-full max-w-sm gap-3 bg-[#FFFDF7] border-2 rounded-2xl p-6 shadow-[5px_5px_0px_#000] font-mono text-sm"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const fields = new FormData(e.currentTarget);
-          if (pending) return;
-          setPending(true);
-          setMessage("Signing in…");
-          try {
-            const { error } = await supabase.auth.signInWithPassword({
-              email: String(fields.get("email")).trim(),
-              password: String(fields.get("password")),
-            });
-            if (!error) return;
-            if (error.code === "invalid_credentials")
-              setMessage("Email or password not recognized. Check the user in this project’s Supabase Authentication → Users.");
-            else if (error.code === "email_not_confirmed")
-              setMessage("Confirm your email before signing in. Check your inbox and spam folder.");
-            else if (error.status === 429)
-              setMessage("Too many attempts. Wait a few minutes before retrying.");
-            else setMessage(error.message);
-          } catch {
-            setMessage("Could not reach Supabase. Check your connection.");
-          } finally {
-            setPending(false);
-          }
-        }}
-      >
-        <b>🌱 thought garden</b>
-        <span role="status">{message}</span>
-        <input
-          required
-          type="email"
-          autoComplete="email"
-          className="rounded-lg border bg-white p-2 placeholder:text-[#5C534E]"
-          name="email"
-          placeholder="email"
-          aria-label="email"
-        />
-        <input
-          required
-          type={visible ? "text" : "password"}
-          autoComplete="current-password"
-          className="rounded-lg border bg-white p-2 placeholder:text-[#5C534E]"
-          name="password"
-          placeholder="password"
-          aria-label="password"
-        />
-        <label className="flex gap-2 text-xs">
-          <input type="checkbox" checked={visible} onChange={e => setVisible(e.target.checked)} />
-          show password
-        </label>
-        <button disabled={pending} className="rounded-full border-2 bg-[#F6C344] py-1 font-bold">
-          {pending ? "signing in…" : "sign in"}
-        </button>
-      </form>
+    <main className="min-h-dvh grid place-items-center bg-[#EBF5E6] text-[#1F1A17] p-4">
+      {user === undefined ? (
+        <p>opening garden…</p>
+      ) : (
+        <form
+          key={mode}
+          className="grid min-w-0 w-full max-w-sm gap-4 bg-[#FFFDF7] border-2 rounded-2xl p-5 sm:p-7 shadow-[5px_5px_0px_#000] font-mono text-sm"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (pending) return;
+            const form = new FormData(e.currentTarget);
+            const email = String(form.get("email")).trim(),
+              password = String(form.get("password"));
+            const redirectTo = location.origin + "/";
+            setPending(true);
+            setMessage("");
+            try {
+              const { error } = forgot
+                ? await supabase.auth.resetPasswordForEmail(email, {
+                    redirectTo,
+                  })
+                : reset
+                  ? await supabase.auth.updateUser({ password })
+                  : login
+                    ? await supabase.auth.signInWithPassword({
+                        email,
+                        password,
+                      })
+                    : await supabase.auth.signUp({
+                        email,
+                        password,
+                        options: { emailRedirectTo: redirectTo },
+                      });
+              if (error) {
+                setMessage(
+                  error.status === 429
+                    ? "Too many attempts. Wait a few minutes before retrying."
+                    : error.code === "invalid_credentials"
+                      ? "Email or password not recognized."
+                      : error.code === "email_not_confirmed"
+                        ? "Confirm your email before signing in."
+                        : error.message,
+                );
+              } else if (reset) change("sign in");
+              else if (forgot)
+                setMessage(
+                  "If this address is registered, check your inbox for a reset link.",
+                );
+              else if (!login)
+                setMessage(
+                  "Check your inbox to confirm your email, then sign in.",
+                );
+            } catch {
+              setMessage("Could not connect. Please try again.");
+            } finally {
+              setPending(false);
+            }
+          }}
+        >
+          <h1 className="font-bold text-lg">🌱 thought garden</h1>
+          {message && (
+            <p role="status" className="text-xs [overflow-wrap:anywhere]">
+              {message}
+            </p>
+          )}
+          {!reset && (
+            <input
+              required
+              type="email"
+              autoComplete="email"
+              name="email"
+              placeholder="email"
+              aria-label="email"
+              className="min-w-0 rounded-lg border bg-white p-2 text-base"
+            />
+          )}
+          {!forgot && (
+            <>
+              <input
+                required
+                type={visible ? "text" : "password"}
+                minLength={login ? 1 : 8}
+                autoComplete={login ? "current-password" : "new-password"}
+                name="password"
+                aria-label="password"
+                placeholder={login ? "password" : "password (8+ characters)"}
+                className="min-w-0 rounded-lg border bg-white p-2 text-base"
+              />
+              <label className="flex gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={visible}
+                  onChange={(e) => setVisible(e.target.checked)}
+                />
+                show password
+              </label>
+            </>
+          )}
+          <button
+            disabled={pending}
+            className="rounded-full border-2 bg-[#F6C344] py-2 font-bold cursor-pointer"
+          >
+            {pending ? "please wait…" : mode}
+          </button>
+          {!reset && (
+            <div className="flex flex-wrap justify-between gap-3 text-xs">
+              <button
+                type="button"
+                disabled={pending}
+                className="underline cursor-pointer"
+                onClick={() => change(login ? "create account" : "sign in")}
+              >
+                {login ? "create account" : "back to sign in"}
+              </button>
+              {login && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  className="underline cursor-pointer"
+                  onClick={() => change("send reset link")}
+                >
+                  forgot password?
+                </button>
+              )}
+            </div>
+          )}
+        </form>
+      )}
     </main>
   );
 }

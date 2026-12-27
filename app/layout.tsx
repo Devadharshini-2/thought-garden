@@ -17,6 +17,8 @@ const spaceMono = Space_Mono({
 
 export const metadata: Metadata = {
   title: "Thought Garden",
+  icons:{apple:"/garden-192.png"},
+  appleWebApp:{capable:true,title:"Thought Garden"},
   description: "A calm, personal digital garden for your thoughts and discoveries.",
 };
 

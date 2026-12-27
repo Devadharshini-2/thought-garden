@@ -2,16 +2,21 @@
 
 import { useVoice } from "./useVoice";
 import { useEffect, useRef, useState } from "react";
-import { extract, upload, removeImage, signImages } from "../services/images";
+import { extract, upload, removeImage } from "../services/images";
 import {
+  fetchGroups,
+  manageGroup,
+  transcribe,
+  assignGroup,
   deleteThoughtRecord,
   fetchGardenData,
   insertThoughtRecord,
   saveEdit,
   patchThought,
 } from "../services/thoughtService";
-import { organize, indexNote } from "../services/aiService";
+import { classifyBatch, organize, indexNote } from "../services/aiService";
 import {
+  CategoryGroup,
   GardenCategory,
   GardenCollection,
   normalizeTag,
@@ -45,6 +50,8 @@ export function useThoughts({
   createCollection,
   setActiveTab,
 }: UseThoughtsParams) {
+  const [registry, setRegistry] = useState<CategoryGroup[]>([]);
+  const [version, refresh] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
@@ -60,7 +67,7 @@ export function useThoughts({
 
   const [editingThought, setEditingThought] = useState<Thought | null>(null);
   const [editContent, setEditContent] = useState("");
-  const [editCategory, setEditCategory] = useState("general");
+
   const [editCollectionIds, setEditCollectionIds] = useState<string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -73,14 +80,46 @@ export function useThoughts({
         categories: catsData,
         collections: colsData,
       } = await fetchGardenData();
+      const groups = await fetchGroups();
       if (cancelled) return;
+      setRegistry(groups);
       setThoughts(thoughtsData);
       setSavedCategories(catsData);
       setSavedCollections(colsData);
       setIsLoading(false);
-      for (const t of thoughtsData
-        .filter((t) => !t.indexed && !t.merged_into)
-        .slice(0, 10)) {
+      // Resume only unclassified rows. CAS protects concurrent edits and manual moves.
+      async function migrate() {
+        const pool = thoughtsData
+          .filter((t) => !t.merged_into && !t.image_url)
+          .map((t) => ({ ...t }));
+        const pending = pool
+          .filter((t) => t.group_title === null && !t.group_manual)
+          .reverse();
+        while (!cancelled && pending.length) {
+          const batch = pending.splice(0, 10);
+          const decisions = await classifyBatch(batch, pool, groups);
+          if (!decisions.length) break;
+          for (const { t, title } of decisions) {
+            if (cancelled) return;
+            const fields = await assignGroup(t, title, false);
+            if (!fields) continue;
+            Object.assign(t, fields);
+            setThoughts((prev) =>
+              prev.map((n) =>
+                n.id === t.id && n.revision === t.revision && !n.group_manual
+                  ? { ...n, ...fields }
+                  : n,
+              ),
+            );
+          }
+        }
+      }
+      void migrate().catch(() =>
+        console.warn("Grouping paused; will resume on reload."),
+      );
+      for (const t of thoughtsData.filter(
+        (t) => !t.indexed && !t.merged_into,
+      )) {
         if (cancelled || !(await indexNote(t))) break;
       }
     };
@@ -92,50 +131,65 @@ export function useThoughts({
     return () => {
       cancelled = true;
     };
-  }, [setThoughts, setSavedCategories, setSavedCollections]);
+  }, [version, setThoughts, setSavedCategories, setSavedCollections]);
 
   const busy = useRef(false);
   async function perform(action: () => Promise<void>) {
     if (busy.current || isLoading) {
       alert("Please wait for the current operation.");
-      return;
+      return false;
     }
     busy.current = true;
     setIsSaving(true);
     try {
       await action();
+      return true;
     } catch {
-      alert("Could not save changes. Check your connection and try again.");
+      alert(
+        "Could not save changes. Check the category name or connection and try again.",
+      );
+      return false;
     } finally {
       busy.current = false;
       setIsSaving(false);
     }
   }
 
-  async function plant(
-    content: string,
-    categoryName = manualCategory,
-    image?: string,
-  ) {
-    const info = await organize(content, thoughts, allCategories, "", !!image);
+  async function plant(content: string, categoryName = manualCategory) {
+    const info = await organize(
+      content,
+      thoughts,
+      allCategories,
+      "",
+      false,
+      registry,
+      !!categoryName,
+    ).catch(() => ({
+      tag: "",
+      roots: [],
+      vec: null,
+      merged_into: null,
+      group_title: null,
+    }));
     const { data, errorMessage } = await insertThoughtRecord({
       content,
-      categoryName:
-        categoryName === "auto" ? info.tag || "general" : categoryName,
+      group_title: categoryName || info.group_title,
+      group_manual: !!categoryName,
+      categoryName: info.tag || "general",
       roots: info.roots,
       merged_into: info.merged_into,
-      image_url: image,
-      extracted_text: image ? content : undefined,
     });
     if (!data) throw new Error(errorMessage);
-    if (image) await signImages([data]);
+
     setThoughts((prev) => [data, ...prev]);
     if (!data.merged_into) void indexNote(data, info.vec);
     setRootConnections(resolveRoots(data));
     setRoutingNotice(
       data.merged_into
-        ? "Merged · restore under merged originals"
-        : "Saved to " + data.collection,
+        ? "Merged · undo in garden"
+        : data.group_title
+          ? "Saved to " + data.group_title
+          : "Saved · choose a category in Needs organization",
     );
     setTimeout(() => setRoutingNotice(null), 4500);
   }
@@ -143,7 +197,11 @@ export function useThoughts({
   function resolveRoots(note: Thought): RootConnection[] {
     return (note.roots ?? []).flatMap((r) => {
       const thought = thoughts.find(
-        (t) => t.id === r.id && !t.merged_into && t.revision === r.revision,
+        (t) =>
+          t.id === r.id &&
+          !t.image_url &&
+          !t.merged_into &&
+          t.revision === r.revision,
       );
       return thought ? [{ thought, linkReason: r.reason }] : [];
     });
@@ -196,6 +254,22 @@ export function useThoughts({
     return perform(async () => {
       setIsExtracting(true);
       try {
+        const fingerprint = Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
+          ),
+          (b) => b.toString(16).padStart(2, "0"),
+        ).join("");
+        const existing = thoughts.find(
+          (t) => t.image_fingerprint === fingerprint,
+        );
+        if (
+          existing &&
+          thoughts.some((t) => String(existing.id) === t.source_image_id)
+        ) {
+          setActiveTab("images.");
+          return;
+        }
         const text = await extract(file).catch(() => "");
         if (
           !text &&
@@ -204,36 +278,75 @@ export function useThoughts({
           )
         )
           return;
-        const path = await upload(file);
-        try {
-          await plant(
-            text || "Image without readable text",
-            manualCategory,
-            path,
-          );
-        } catch (error) {
-          await removeImage(path);
-          throw error;
+        if (existing) {
+          if (text) await transcribe(existing.id, text);
+        } else {
+          const path = await upload(file);
+          try {
+            const { data, errorMessage } = await insertThoughtRecord({
+              content: text || "Image without readable text",
+              image_url: path,
+              image_fingerprint: fingerprint,
+              ocr_category: manualCategory || undefined,
+              extracted_text: text,
+              categoryName: "general",
+              roots: [],
+              merged_into: null,
+            });
+            if (!data) throw Error(errorMessage);
+          } catch (error) {
+            await removeImage(path);
+            throw error;
+          }
         }
+        setIsLoading(true);
+        refresh((n) => n + 1);
         setActiveTab("images.");
       } finally {
         setIsExtracting(false);
       }
     });
   }
+  function manage(operation: string, original: string, destination: string) {
+    return perform(async () => {
+      await manageGroup(operation, original, destination);
+      setIsLoading(true);
+      refresh((n) => n + 1);
+    });
+  }
+  function moveEntry(t: Thought, title: string) {
+    return perform(async () => {
+      const fields = await assignGroup(t, title, true);
+      if (!fields) throw Error("Stale entry");
+      const old = t.group_title;
+      if (old)
+        setRegistry((prev) =>
+          prev.some((g) => g.title === old)
+            ? prev
+            : [...prev, { title: old, aliases: [] }],
+        );
+      setThoughts((prev) =>
+        prev.map((n) => (n.id === t.id ? { ...n, ...fields } : n)),
+      );
+    });
+  }
   function undoMerge(id: string) {
     return perform(async () => {
-      await patchThought(id, { merged_into: null });
       const original = thoughts.find((t) => t.id === id);
+      const restored =
+        original?.group_title === undefined
+          ? { merged_into: null }
+          : { merged_into: null, group_title: "", group_manual: true };
+      await patchThought(id, restored);
       if (original && !original.indexed) void indexNote(original);
       setThoughts((prev) =>
-        prev.map((t) => (t.id === id ? { ...t, merged_into: null } : t)),
+        prev.map((t) => (t.id === id ? { ...t, ...restored } : t)),
       );
     });
   }
   function saveGenerated(text: string) {
     return perform(async () => {
-      await plant(text, "auto");
+      await plant(text, "");
       setActiveTab("home.");
     });
   }
@@ -249,9 +362,29 @@ export function useThoughts({
   function handleSaveAsSeparateTextNote() {
     return perform(async () => {
       if (!editContent.trim()) return;
-      await plant(editContent.trim(), "auto");
+      if (!editingThought?.image_url) return;
+      const linked = thoughts.find(
+        (t) => t.source_image_id === String(editingThought.id),
+      );
+      if (linked && !linked.merged_into) {
+        openEditModal(linked);
+        return;
+      }
+      await transcribe(editingThought.id, editContent.trim());
+      setIsLoading(true);
+      refresh((n) => n + 1);
       setEditingThought(null);
       setActiveTab("garden.");
+    });
+  }
+
+  function togglePin(t: Thought) {
+    return perform(async () => {
+      const change = { is_pinned: !t.is_pinned };
+      await patchThought(t.id, change);
+      setThoughts((prev) =>
+        prev.map((n) => (n.id === t.id ? { ...n, ...change } : n)),
+      );
     });
   }
 
@@ -269,7 +402,14 @@ export function useThoughts({
   function deleteThought(e: React.MouseEvent, id: string) {
     e.stopPropagation();
     return perform(async () => {
+      const title = thoughts.find((t) => t.id === id)?.group_title;
       await deleteThoughtRecord(id);
+      if (title)
+        setRegistry((prev) =>
+          prev.some((g) => g.title === title)
+            ? prev
+            : [...prev, { title, aliases: [] }],
+        );
       setThoughts((prev) =>
         prev
           .filter((t) => t.id !== id)
@@ -287,7 +427,7 @@ export function useThoughts({
   const openEditModal = (thought: Thought) => {
     setEditingThought(thought);
     setEditContent(thought.content);
-    setEditCategory(thought.category?.name || thought.collection || "general");
+
     setEditCollectionIds((thought.collections || []).map((c) => c.id));
     setModalConnections(resolveRoots(thought));
   };
@@ -323,18 +463,18 @@ export function useThoughts({
             allCategories,
             editingThought.id,
             !!editingThought.image_url,
+            registry,
+            !!editingThought.group_manual,
           )
         : null;
-      const auto =
-        info?.tag && editCategory === editingThought.collection
-          ? info.tag
-          : editCategory;
+      const auto = info?.tag || editingThought.collection || "general";
       const updated = await saveEdit(
         { ...editingThought, content: editContent },
         normalizeTag(auto) || "general",
         editCollectionIds,
       );
       if (info) {
+        if (!updated.group_manual) updated.group_title = null;
         updated.revision++;
         updated.indexed = false;
         updated.roots = info.roots;
@@ -348,6 +488,18 @@ export function useThoughts({
           updated.roots = null;
           updated.merged_into = null;
           alert("Saved text, but not AI metadata.");
+        }
+        if (
+          !updated.group_manual &&
+          !updated.merged_into &&
+          info.group_title !== null
+        ) {
+          const fields = await assignGroup(
+            updated,
+            info.group_title,
+            false,
+          ).catch(() => null);
+          if (fields) Object.assign(updated, fields);
         }
         void indexNote(updated, info.vec);
         setRootConnections(resolveRoots(updated));
@@ -369,6 +521,9 @@ export function useThoughts({
   }
 
   return {
+    moveEntry,
+    registry,
+    manage,
     undoMerge,
     saveGenerated,
     isLoading,
@@ -387,8 +542,7 @@ export function useThoughts({
     setEditingThought,
     editContent,
     setEditContent,
-    editCategory,
-    setEditCategory,
+
     editCollectionIds,
     toggleEditCollection,
     handleCreateAndAssignCollection,
@@ -397,6 +551,7 @@ export function useThoughts({
     handleImageUpload,
 
     handleSaveAsSeparateTextNote,
+    togglePin,
     toggleFavourite,
     deleteThought,
     openEditModal,

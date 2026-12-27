@@ -26,7 +26,7 @@ async function call(action, input) {
 }
 try {
   assert.equal((await request("embed", "test")).status, 401);
-  assert.equal((await request("embed", "test", "not-owner")).status, 403);
+  assert.equal((await request("embed", "test", "not-owner")).status, 429);
   const first = "Consistency matters more than motivation.";
   const second =
     "Being disciplined every day is more important than feeling motivated.";

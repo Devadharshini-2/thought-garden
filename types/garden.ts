@@ -10,7 +10,14 @@ export interface GardenCollection {
   description?: string | null;
 }
 
+export type CategoryGroup = {title:string; aliases:string[]};
 export interface Thought {
+  source_image_id?: string | null;
+  image_fingerprint?: string | null;
+  archived_transcript?: boolean;
+  previous_group?: string | null;
+  group_title?: string | null;
+  group_manual?: boolean;
   revision: number;
   indexed?: boolean;
   merged_into?: string | null;
@@ -21,6 +28,7 @@ export interface Thought {
   content: string;
   created_at: string;
   is_favourite: boolean;
+  is_pinned?: boolean;
   image_url?: string | null;
   extracted_text?: string | null;
   collection?: string | null;

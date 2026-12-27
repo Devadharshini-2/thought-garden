@@ -1,7 +1,8 @@
 "use client";
+import {PrivateImage} from "./PrivateImage";
 
 import React, { useState } from "react";
-import { normalizeTag, Thought } from "../types/garden";
+import { Thought } from "../types/garden";
 import { useSearch } from "../hooks/useSearch";
 import { generate } from "../services/aiService";
 
@@ -9,11 +10,13 @@ export function ExploreWorkbench({
   pool,
   save,
   formatTimestamp,
+  onOpenGroup,
   onOpenThought,
 }: {
   pool: Thought[];
   save: (text: string) => void;
   formatTimestamp: (s: string) => string;
+  onOpenGroup: (title: string) => void;
   onOpenThought: (t: Thought) => void;
 }) {
   const [wbTopic, onChangeWbTopic] = useState("");
@@ -25,16 +28,10 @@ export function ExploreWorkbench({
   const { matches, answer, busy: isGathering } = useSearch(pool, topic, true);
   const wbHasSearched = !!topic;
   const wbGathered = topic
-    ? matches
-        .map((thought, i) => ({
-          thought,
-          relevance: "source [" + (i + 1) + "]",
-        }))
-        .sort((a, b) =>
-          (a.thought.collection || "").localeCompare(
-            b.thought.collection || "",
-          ),
-        )
+    ? matches.map((thought, i) => ({
+        thought,
+        relevance: "source [" + (i + 1) + "]",
+      }))
     : [];
   const selected = matches.filter((t) => !excluded.includes(t.id));
   function onGatherSeeds(e: React.FormEvent) {
@@ -54,7 +51,7 @@ export function ExploreWorkbench({
             type="text"
             value={wbTopic}
             onChange={(e) => onChangeWbTopic(e.target.value)}
-            aria-label="Search all thoughts and images"
+            aria-label="Search all thoughts and extracted text"
             placeholder="Ask a question or search by topic..."
             className="min-w-0 flex-1 bg-white border border-black rounded-full px-3.5 py-1.5 text-xs sm:text-sm text-[#1F1A17] placeholder-[#625852] focus:outline-none"
           />
@@ -116,14 +113,8 @@ export function ExploreWorkbench({
               {wbGathered.length === 1 ? "seed" : "seeds"}:
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {wbGathered.map((item, i) => (
+              {wbGathered.map((item) => (
                 <React.Fragment key={item.thought.id}>
-                  {wbGathered[i - 1]?.thought.collection !==
-                    item.thought.collection && (
-                    <b className="col-span-full text-xs font-mono">
-                      {item.thought.collection}
-                    </b>
-                  )}
                   <div
                     key={item.thought.id}
                     onClick={() => onOpenThought(item.thought)}
@@ -146,8 +137,8 @@ export function ExploreWorkbench({
                     />
                     {item.thought.image_url && (
                       <div className="w-full h-24 rounded-lg border border-black overflow-hidden bg-[#F7F3E8]">
-                        <img
-                          src={item.thought.image_url}
+                        <PrivateImage
+                          path={item.thought.image_path!}
                           alt="Seed preview"
                           className="w-full h-full object-cover"
                         />
@@ -161,9 +152,17 @@ export function ExploreWorkbench({
                         🌱 {item.relevance}
                       </p>
                       <div className="flex items-center justify-between text-[10px] font-mono text-[#5C534E]">
-                        <span className="px-2 py-0.5 rounded-full bg-[#F7F3E8] border border-black/25 font-bold text-[#1F1A17]">
-                          {normalizeTag(item.thought.collection || "general")}
-                        </span>
+                        {item.thought.group_title && (
+                          <button
+                            className="underline"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenGroup(item.thought.group_title!);
+                            }}
+                          >
+                            open {item.thought.group_title}
+                          </button>
+                        )}
                         <span>
                           {
                             formatTimestamp(item.thought.created_at).split(

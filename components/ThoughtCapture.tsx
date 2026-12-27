@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { GardenCategory } from "../types/garden";
 
 function FolderVineIcon() {
   return (
@@ -50,9 +49,6 @@ function LotusMicIcon() {
 interface ThoughtCaptureProps {
   thoughtText: string;
   onChangeThoughtText: (value: string) => void;
-  manualCategory: string;
-  onChangeManualCategory: (value: string) => void;
-  allCategories: GardenCategory[];
   routingNotice: string | null;
   isSaving: boolean;
   isExtracting: boolean;
@@ -66,9 +62,6 @@ interface ThoughtCaptureProps {
 export function ThoughtCapture({
   thoughtText,
   onChangeThoughtText,
-  manualCategory,
-  onChangeManualCategory,
-  allCategories,
   routingNotice,
   isSaving,
   isExtracting,
@@ -83,29 +76,11 @@ export function ThoughtCapture({
       onSubmit={onSubmit}
       className="px-4 sm:px-8 pb-4 pt-2 border-t-2 border-black/10 bg-[#FAF6EC] flex flex-col items-center gap-2 shrink-0"
     >
-      <div className="w-full max-w-xl flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono text-[11px] font-bold text-[#5C534E]">category:</span>
-          <select
-            value={manualCategory}
-            onChange={(e) => onChangeManualCategory(e.target.value)}
-            className="bg-white border border-black rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#1F1A17] focus:outline-none cursor-pointer"
-          >
-            <option value="auto">auto</option>
-            {allCategories.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
         {routingNotice && (
           <span className="font-mono text-[11px] font-bold text-[#1F1A17] bg-[#F6C344] border border-black rounded-full px-2.5 py-0.5">
             {routingNotice}
           </span>
         )}
-      </div>
 
       <input
         ref={fileInputRef}

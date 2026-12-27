@@ -19,6 +19,7 @@ export function localMatches(
     if (last) return date >= start && date < end;
     return [
       words(t),
+      t.group_title,
       t.collection,
       ...(t.collections || []).map((c) => c.name),
     ].some((v) => v?.toLowerCase().includes(q));

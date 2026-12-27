@@ -3,7 +3,7 @@ begin;
 create extension if not exists vector;
 set local search_path = public, extensions;
 create function public.garden_owner() returns boolean language sql stable security invoker
-as $$ select auth.uid() = '94497a07-11f4-4e38-8ba6-799e0d1f0083'::uuid $$;
+as $$ select auth.uid() = 'REPLACE_OWNER_UUID'::uuid $$;
 
 alter table thoughts add column if not exists extracted_text text,
  add column revision integer not null default 0, add column merged_into text, add column roots jsonb, add column indexed boolean not null default false;

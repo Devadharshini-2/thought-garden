@@ -12,8 +12,7 @@ export function useCategories(thoughts: Thought[]) {
   const [savedCollections, setSavedCollections] = useState<GardenCollection[]>(
     [],
   );
-  const [manualCategory, setManualCategory] = useState<string>("auto");
-  const [activeTagFilter, setActiveTagFilter] = useState<string>("all");
+  const [manualCategory, setManualCategory] = useState<string>("");
   const [activeCollectionFilter, setActiveCollectionFilter] =
     useState<string>("all");
   const allCategories = useMemo(() => {
@@ -36,17 +35,6 @@ export function useCategories(thoughts: Thought[]) {
     }
     return Array.from(map.values());
   }, [savedCategories, thoughts]);
-  const gardenTags = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const t of thoughts) {
-      if (t.image_url) continue;
-      const tag =
-        normalizeTag(t.category?.name || t.collection || "general") ||
-        "general";
-      counts.set(tag, (counts.get(tag) || 0) + 1);
-    }
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [thoughts]);
   const gardenCollections = useMemo(() => {
     const counts = new Map<
       string,
@@ -89,12 +77,9 @@ export function useCategories(thoughts: Thought[]) {
     setSavedCollections,
     manualCategory,
     setManualCategory,
-    activeTagFilter,
-    setActiveTagFilter,
     activeCollectionFilter,
     setActiveCollectionFilter,
     allCategories,
-    gardenTags,
     gardenCollections,
     createCollection,
   };

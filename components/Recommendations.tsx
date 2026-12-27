@@ -1,3 +1,4 @@
+import { supabase } from "../lib/supabase";
 import { useState, useEffect } from "react";
 import { generate } from "../services/aiService";
 import { forgotten } from "../services/discovery";
@@ -10,25 +11,22 @@ type Daily = {
   text: string;
   seed?: string;
 };
-const key = "garden-daily:" + process.env.NEXT_PUBLIC_SUPABASE_URL;
-let pending: Promise<Daily> | undefined;
-
-async function choose(pool: Thought[]): Promise<Daily> {
+const pending = new Map<string, Promise<Daily>>();
+async function choose(pool: Thought[], userId: string): Promise<Daily> {
+  const { data } = await supabase
+    .from("garden_settings")
+    .select("daily,recent")
+    .eq("user_id", userId)
+    .maybeSingle();
   const date = new Date().toDateString();
-  const last: Daily | null = JSON.parse(localStorage.getItem(key) || "null");
+  const last: Daily | null = data?.daily;
   if (last?.date === date && (last.ids.length > 0 || pool.length < 2))
     return last;
-  const recent: string[] = JSON.parse(
-    localStorage.getItem(key + ":recent") || "[]",
-  );
+  const recent: string[] = data?.recent ?? [];
   const seed = forgotten(pool, recent);
-  if (seed)
-    localStorage.setItem(
-      key + ":recent",
-      JSON.stringify([String(seed.id), ...recent].slice(0, 4)),
-    );
-  else
-    localStorage.setItem(key + ":recent", JSON.stringify(recent.slice(0, -1)));
+  const next = seed
+    ? [String(seed.id), ...recent].slice(0, 4)
+    : recent.slice(0, -1);
   const pick = (notes: Thought[]) =>
     notes[Math.floor(Math.random() * notes.length)];
   const fresh = pool.filter((t) => !last?.ids.includes(String(t.id)));
@@ -44,17 +42,20 @@ async function choose(pool: Thought[]): Promise<Daily> {
     text: "",
     seed: seed ? String(seed.id) : undefined,
   };
-  localStorage.setItem(key, JSON.stringify(daily));
   if (b && !(last && ids.every((id) => last.ids.includes(id))))
     daily.text = await generate("crossover", "", [a, b]);
-  localStorage.setItem(key, JSON.stringify(daily));
+  await supabase
+    .from("garden_settings")
+    .upsert({ user_id: userId, daily, recent: next });
   return daily;
 }
 export function Recommendations({
+  userId,
   pool,
   open,
   save,
 }: {
+  userId: string;
   pool: Thought[];
   open: (t: Thought) => void;
   save: (text: string) => void;
@@ -62,11 +63,20 @@ export function Recommendations({
   const [daily, setDaily] = useState<Daily>();
   useEffect(() => {
     if (!pool.length) return;
-    pending ??= choose(pool).finally(() => {
-      pending = undefined;
-    });
-    pending.then(setDaily).catch(() => {});
-  }, [pool]);
+    const job =
+      pending.get(userId) ??
+      choose(pool, userId).finally(() => pending.delete(userId));
+    pending.set(userId, job);
+    let current = true;
+    job
+      .then((value) => {
+        if (current) setDaily(value);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [pool, userId]);
   if (!daily) return null;
   const seed = pool.find((t) => String(t.id) === daily.seed);
   const sources = pool.filter(
@@ -85,23 +95,34 @@ export function Recommendations({
         </button>
       )}
       {daily.text && sources.length === 2 && (
-        <details className="mb-3 bg-[#FFF8E1] text-[#1F1A17] border border-[#806120] rounded-xl p-2">
-          <summary className="cursor-pointer text-[#1F1A17]">
-            <strong>AI crossover</strong> · {daily.text.slice(0, 65)}{daily.text.length > 65 && "…"}
+        <details className="mb-3 bg-[#FFF8E1] text-[#1F1A17] border border-[#806120] rounded-xl p-3 sm:p-4 group [overflow-wrap:anywhere]">
+          <summary className="flex items-center gap-2 cursor-pointer rounded focus-visible:outline-offset-4 list-none [&::-webkit-details-marker]:hidden">
+            <span aria-hidden className="text-xs group-open:rotate-90">
+              ▶
+            </span>
+            <strong className="shrink-0">AI crossover</strong>
+            <span className="min-w-0 truncate group-open:hidden">
+              {daily.text}
+            </span>
           </summary>
-          <p className="py-2 text-[#1F1A17]">{daily.text}</p>
-          {sources.map((t) => (
+          <div className="mt-3 flex flex-col items-start gap-2">
+            <p className="leading-relaxed mb-1">{daily.text}</p>
+            {sources.map((t) => (
+              <button
+                key={t.id}
+                className="max-w-full text-left underline text-[#1F1A17] cursor-pointer"
+                onClick={() => open(t)}
+              >
+                {t.content}
+              </button>
+            ))}
             <button
-              key={t.id}
-              className="text-left line-clamp-2 underline text-[#1F1A17] cursor-pointer"
-              onClick={() => open(t)}
+              className="mt-2 font-bold text-[#1F1A17] cursor-pointer"
+              onClick={() => save(daily.text)}
             >
-              {t.content}
+              + plant idea
             </button>
-          ))}
-          <button className="mt-2 font-bold text-[#1F1A17] cursor-pointer" onClick={() => save(daily.text)}>
-            + plant idea
-          </button>
+          </div>
         </details>
       )}
     </div>

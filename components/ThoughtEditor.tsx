@@ -1,4 +1,5 @@
 "use client";
+import {PrivateImage} from "./PrivateImage";
 
 import React, { useState } from "react";
 import { GardenCollection, normalizeTag, RootConnection, Thought } from "../types/garden";
@@ -8,8 +9,6 @@ interface ThoughtEditorProps {
   editingThought: Thought | null;
   editContent: string;
   onChangeEditContent: (value: string) => void;
-  editCategory: string;
-  onChangeEditCategory: (value: string) => void;
   allCollections: GardenCollection[];
   selectedCollectionIds: string[];
   onToggleCollection: (collectionId: string) => void;
@@ -29,8 +28,6 @@ export function ThoughtEditor({
   editingThought,
   editContent,
   onChangeEditContent,
-  editCategory,
-  onChangeEditCategory,
   allCollections,
   selectedCollectionIds,
   onToggleCollection,
@@ -86,21 +83,9 @@ export function ThoughtEditor({
         <div className="p-5 flex flex-col gap-4 overflow-y-auto">
           {editingThought.image_url && (
             <div className="w-full max-h-52 rounded-xl border-2 border-black overflow-hidden bg-[#F7F3E8] flex items-center justify-center">
-              <img src={editingThought.image_url} alt="Original image" className="max-h-52 w-auto object-contain" />
+              <PrivateImage path={editingThought.image_path!} alt="Original image" className="max-h-52 w-auto object-contain" />
             </div>
           )}
-
-          <div>
-            <label className="block font-mono text-xs font-bold text-[#5C534E] mb-1.5">
-              category (topic):
-            </label>
-            <input
-              type="text"
-              value={editCategory}
-              onChange={(e) => onChangeEditCategory(e.target.value)}
-              className="w-full bg-white border-2 border-black rounded-xl px-3 py-1.5 font-mono text-xs font-bold text-[#1F1A17] focus:outline-none"
-            />
-          </div>
 
           <div>
             <label className="block font-mono text-xs font-bold text-[#5C534E] mb-1.5">
@@ -160,7 +145,7 @@ export function ThoughtEditor({
           <div>
             {editingThought.image_url && (
               <label className="block font-mono text-xs font-bold text-[#5C534E] mb-1.5">
-                extracted words (editable):
+                image transcript (separate from the text note):
               </label>
             )}
             <textarea
@@ -207,7 +192,7 @@ export function ThoughtEditor({
                 onClick={onSaveAsSeparateTextNote}
                 className="px-3 py-1.5 rounded-full border-2 border-black bg-[#E5E0FA] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#D3D8F8] cursor-pointer"
               >
-                + save text as separate note
+                open or create text note
               </button>
             ) : (
               <div />
