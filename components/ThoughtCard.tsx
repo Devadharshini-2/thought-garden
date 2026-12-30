@@ -8,6 +8,7 @@ export interface ThoughtCardProps {
   move: (t: Thought, title: string) => void;
   thought: Thought;
   formatTimestamp: (isoString: string) => string;
+  evolve: (thought: Thought) => void;
   onOpen: (thought: Thought) => void;
   togglePin: (t: Thought) => void;
   onToggleFavourite: (e: React.MouseEvent, thought: Thought) => void;
@@ -19,6 +20,7 @@ export function ThoughtCard({
   move,
   thought,
   formatTimestamp,
+  evolve,
   onOpen,
   togglePin,
   onToggleFavourite,
@@ -60,11 +62,20 @@ export function ThoughtCard({
               aria-label={"Actions for " + thought.content.slice(0, 50)}
               className="cursor-pointer list-none font-bold p-3"
             >
-              •••
+              Actions ▾
             </summary>
             <div className="flex flex-col items-end gap-1 pb-2 max-w-full">
               <button className="underline" onClick={() => onOpen(thought)}>
                 edit
+              </button>
+              <button
+                className="underline"
+                onClick={(e) => {
+                  e.currentTarget.closest("details")?.removeAttribute("open");
+                  evolve(thought);
+                }}
+              >
+                Evolve Idea
               </button>
               <button
                 className="underline"

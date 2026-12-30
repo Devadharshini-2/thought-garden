@@ -30,6 +30,7 @@ import {
 } from "../types/garden";
 
 interface UseThoughtsParams {
+  quick?: boolean;
   thoughts: Thought[];
   setThoughts: React.Dispatch<React.SetStateAction<Thought[]>>;
   manualCategory: string;
@@ -41,10 +42,11 @@ interface UseThoughtsParams {
     name: string,
     description?: string,
   ) => Promise<GardenCollection | null>;
-  setActiveTab: React.Dispatch<React.SetStateAction<string>>;
+  setActiveTab: (tab: string) => void;
 }
 
 export function useThoughts({
+  quick = false,
   thoughts,
   setThoughts,
   manualCategory,
@@ -151,7 +153,7 @@ export function useThoughts({
         thoughts: thoughtsData,
         categories: catsData,
         collections: colsData,
-      } = await fetchGardenData();
+      } = await fetchGardenData(quick);
       const groups = await fetchGroups();
       if (cancelled) return;
       setRegistry(groups);
@@ -159,6 +161,7 @@ export function useThoughts({
       setSavedCategories(catsData);
       setSavedCollections(colsData);
       setIsLoading(false);
+      if (quick) return;
       const pending = thoughtsData.filter(
         (t) =>
           !t.image_url &&
@@ -187,7 +190,14 @@ export function useThoughts({
     return () => {
       cancelled = true;
     };
-  }, [version, regroup, setThoughts, setSavedCategories, setSavedCollections]);
+  }, [
+    quick,
+    version,
+    regroup,
+    setThoughts,
+    setSavedCategories,
+    setSavedCollections,
+  ]);
 
   const busy = useRef(false);
   async function perform(action: () => Promise<void>) {
@@ -216,7 +226,15 @@ export function useThoughts({
   async function plant(
     content: string,
     categoryName = manualCategory,
-    sourceImageId?: string,
+    {
+      sourceImageId,
+      captureId,
+      evolvedFrom,
+    }: {
+      sourceImageId?: string;
+      captureId?: string;
+      evolvedFrom?: string;
+    } = {},
   ) {
     const info = await organize(
       content,
@@ -235,11 +253,13 @@ export function useThoughts({
     const { data, errorMessage } = await insertThoughtRecord({
       content,
       source_image_id: sourceImageId,
+      capture_id: captureId,
+      evolved_from: evolvedFrom,
       group_title: categoryName || info.group_title,
       group_manual: !!categoryName,
       categoryName: info.tag || "general",
       roots: info.roots,
-      merged_into: info.merged_into,
+      merged_into: evolvedFrom || sourceImageId ? null : info.merged_into,
     });
     if (!data) throw new Error(errorMessage);
 
@@ -311,14 +331,18 @@ export function useThoughts({
       const { extract } = await import("../services/ocr");
       const text = await extract(file);
       if (!text) {
-        alert("Image saved. No readable text found. Retry from Images.");
+        alert("Image saved. No readable text found. Retry OCR in Gallery.");
         return;
       }
-      const note = await plant(text, category, String(image.id));
+      const note = await plant(text, category, {
+        sourceImageId: String(image.id),
+      });
       setActiveTab("garden.");
-      if (!note.merged_into) openEditModal(note);
+      if (!quick && !note.merged_into) openEditModal(note);
     } catch {
-      alert("Image saved. Could not finish the text note. Retry from Images.");
+      alert(
+        "Image saved. Could not finish the text note. Retry OCR in Gallery.",
+      );
     }
   }
   function retryImage(image: Thought) {
@@ -334,7 +358,9 @@ export function useThoughts({
   function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (file) return saveImage(file);
+  }
+  function saveImage(file: File, knownFingerprint?: string) {
     if (
       !/^image\/(jpeg|png|webp|bmp)$/.test(file.type) ||
       file.size > 10 * 1024 * 1024
@@ -343,12 +369,14 @@ export function useThoughts({
     return perform(async () => {
       setIsExtracting(true);
       try {
-        const fingerprint = Array.from(
-          new Uint8Array(
-            await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
-          ),
-          (b) => b.toString(16).padStart(2, "0"),
-        ).join("");
+        const fingerprint =
+          knownFingerprint ??
+          Array.from(
+            new Uint8Array(
+              await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
+            ),
+            (b) => b.toString(16).padStart(2, "0"),
+          ).join("");
         const existing = thoughts.find(
           (t) => t.image_fingerprint === fingerprint,
         );
@@ -400,7 +428,6 @@ export function useThoughts({
   function saveGenerated(text: string) {
     return perform(async () => {
       await plant(text, "");
-      setActiveTab("home.");
     });
   }
   function handleSaveThought(e: React.FormEvent) {
@@ -553,6 +580,16 @@ export function useThoughts({
   }
 
   return {
+    saveEvolution: (original: Thought, text: string) =>
+      perform(async () => {
+        await plant(text, "", { evolvedFrom: String(original.id) });
+      }),
+    saveImage,
+    saveCapture: (text: string, id: string) =>
+      perform(async () => {
+        if (!thoughts.some((t) => t.capture_id === id))
+          await plant(text, "", { captureId: id });
+      }),
     retryGrouping,
     moveEntry,
     registry,

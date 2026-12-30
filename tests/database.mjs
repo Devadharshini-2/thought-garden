@@ -149,6 +149,7 @@ insert into categories values (1,'habits');insert into collections values(5);`);
   );
   await db.exec(readFileSync("supabase/ownership.sql", "utf8"));
   await db.exec(readFileSync("supabase/categories.sql", "utf8"));
+  await db.exec(readFileSync("supabase/v3.sql", "utf8"));
   await db.exec(`set role authenticated;set test.uid='${owner}';
     insert into garden_settings(weather) values('night');
     select garden_index('2','copy','${vec}')`);
@@ -157,6 +158,22 @@ insert into categories values (1,'habits');insert into collections values(5);`);
   await assert.rejects(
     db.exec("select * from garden_internal.before_thoughts"),
   );
+  const capture = `insert into thoughts(content,capture_id,evolved_from) values('developed note','${owner}','2')`;
+  await db.exec(capture);
+  await assert.rejects(db.exec(capture));
+  assert.equal(
+    (await rows("select content from thoughts where id=2"))[0].content,
+    "copy",
+  );
+  const claim = async (manual) =>
+    (await rows(`select garden_claim_week('2026-12-14',${manual}) ok`))[0].ok;
+  assert.equal(await claim(false), true);
+  assert.equal(await claim(false), false);
+  assert.equal(await claim(true), false);
+  await db.exec(
+    "update garden_reflections set body='Private week', attempted_at=now()-interval '11 minutes'",
+  );
+  assert.equal(await claim(true), true);
   await db.exec(`set test.uid='${other}'`);
   for (const table of [
     "thoughts",
@@ -164,6 +181,7 @@ insert into categories values (1,'habits');insert into collections values(5);`);
     "collections",
     "thought_collections",
     "garden_groups",
+    "garden_reflections",
     "garden_settings",
     "garden_vectors",
     "storage.objects",
@@ -185,7 +203,9 @@ insert into categories values (1,'habits');insert into collections values(5);`);
       `insert into storage.objects values('thought-images','${owner}/bad.png')`,
     ),
   );
+  assert.equal(await claim(false), true);
   for (const field of [
+    "evolved_from",
     "source_image_id",
     "merged_into",
     "image_url",

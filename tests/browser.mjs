@@ -57,7 +57,7 @@ try {
     await d.dismiss();
   });
   page.on("pageerror", (e) => console.error(e.message));
-  page.setDefaultTimeout(15000);
+  page.setDefaultTimeout(7500);
   page.setDefaultNavigationTimeout(45000);
   const notes = [];
   const settings = {};
@@ -66,9 +66,14 @@ try {
     updated = false;
   const account = {
     id: process.env.GARDEN_TEST_USER || "owner",
+    created_at: new Date().toISOString(),
     aud: "authenticated",
     email: (process.env.GARDEN_TEST_USER || "owner") + "@example.test",
   };
+  const weeks = [
+    { week_start: "2024-01-01", body: "Archived week", source_ids: [] },
+  ];
+  let reflections = 0;
   const crosses = [];
   let failCross = false;
   let retryFrom = false;
@@ -93,6 +98,18 @@ try {
     }
     if (grouping && url.pathname === "/api/garden") {
       const { action, input } = req.postDataJSON();
+      if (action === "reflection") {
+        reflections++;
+        assert.equal(input.sources.length, 5);
+        return route.fulfill({ json: { text: "Weekly themes" } });
+      }
+      if (action === "evolve") {
+        assert.deepEqual(
+          input.sources.map((s) => s.content),
+          ["Topic 0", "Topic 1", "Topic 2"],
+        );
+        return route.fulfill({ json: { text: "A developed idea" } });
+      }
       if (action === "embed") return route.fulfill({ json: [1, 0] });
       if (action === "answer")
         return route.fulfill({ json: { ids: ["3"], text: "" } });
@@ -162,6 +179,23 @@ try {
       return reply(account);
     }
     if (path.endsWith("/logout")) return reply({});
+    if (path.endsWith("/garden_reflections")) {
+      if (req.method() === "PATCH") {
+        Object.assign(weeks[0], body);
+        return reply(weeks[0]);
+      }
+      return reply(weeks);
+    }
+    if (path.endsWith("/garden_claim_week")) {
+      if (weeks.some((w) => w.week_start === body.start_date))
+        return reply(false);
+      weeks.unshift({
+        week_start: body.start_date,
+        body: null,
+        source_ids: [],
+      });
+      return reply(true);
+    }
     if (path.endsWith("/garden_settings")) {
       if (["POST", "PATCH"].includes(req.method()))
         Object.assign(settings, body);
@@ -175,6 +209,16 @@ try {
         token_type: "bearer",
         user: account,
       });
+    if (
+      path.endsWith("/garden_vectors") &&
+      url.searchParams.get("seed") === "eq.500"
+    )
+      return reply([{ embedding: [1, 0] }]);
+    if (body.skip_id === "500" && path.endsWith("/garden_match_entries"))
+      return reply([
+        { id: "501", score: 0.91 },
+        { id: "502", score: 0.2 },
+      ]);
     if (grouping && path.endsWith("/garden_match_entries"))
       return reply([{ id: "3", score: 0.91 }]);
     if (
@@ -249,16 +293,43 @@ try {
   await page.locator("input[type=email]").fill(account.email);
   await page.locator("input[type=password]").fill("fixture");
   await page.getByText("sign in", { exact: true }).click();
+  await page.getByText("Skip", { exact: true }).click();
+  const home = page.getByLabel("Capture text");
+  await home.waitFor();
+  await page.reload();
+  await home.waitFor();
+  assert.equal(await page.getByText("Skip", { exact: true }).count(), 0);
   const input = page.getByPlaceholder(/plant a thought/);
+  const tab = async (name) => {
+    await page.evaluate((name) => {
+      location.hash = name;
+    }, name);
+  };
+  const add = async () => {
+    if (!(await input.isVisible()))
+      await page.getByText(/Add a thought · choose/).click();
+  };
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.getByRole("button", { name: /More/ }).click();
+  await page.getByRole("link", { name: /Guide/ }).first().click();
+  await page.getByText("Replay welcome tour").click();
+  await page.getByText("Start capturing").click();
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await home.waitFor();
+  await page.getByText(/Enter My Garden/).click();
+  await add();
   await input.waitFor();
   for (const width of [320, 375, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     const area = await input.boundingBox();
-    const panel = await page.locator("section").boundingBox();
+    const panel = await page.locator("section:visible").boundingBox();
     assert.ok(area.height >= 80 && area.width >= panel.width - 100);
-    const theme = await page.getByTitle(/switch garden sky/).boundingBox();
+    const theme = await page
+      .getByTitle(/switch garden sky/)
+      .filter({ visible: true })
+      .boundingBox();
     const profile = await page
-      .locator("summary")
+      .locator("summary:visible")
       .filter({ hasText: "account" })
       .boundingBox();
     assert.ok(
@@ -266,18 +337,20 @@ try {
     );
     assert.ok(
       await page
-        .locator("section")
+        .locator("section:visible")
         .evaluate((el) => el.scrollWidth <= el.clientWidth),
     );
     assert.ok(
       await page
-        .locator("nav")
+        .locator("nav:visible")
         .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     );
   }
   const manifest = await page.evaluate(async () =>
     (await fetch(document.querySelector("link[rel=manifest]").href)).json(),
   );
+  assert.equal(manifest.share_target.action, "/share");
+  assert.equal(manifest.shortcuts[0].url, "/capture");
   assert.equal(manifest.display, "standalone");
   assert.equal(manifest.icons.length, 2);
   await page.evaluate(async () => {
@@ -306,7 +379,10 @@ try {
     await input.waitFor();
   };
   await plant();
+  await tab("rediscover");
   await page.getByRole("button", { name: /forgotten seed/i }).waitFor();
+  await tab("garden");
+  await add();
   assert.equal(crosses.length, 0);
   const pending = page.getByRole("button", { name: /Needs organization/ });
   await pending.click();
@@ -318,15 +394,25 @@ try {
     .waitFor();
   assert.equal(notes[0].is_favourite, true);
   await plant();
-  await page.getByText("garden", { exact: true }).first().click();
-  await page.locator("summary").filter({ hasText: "merged originals" }).click();
+  await tab("garden");
+  await page
+    .locator("summary:visible")
+    .filter({ hasText: "merged originals" })
+    .click();
   await page.getByText("restore separately").click();
   await page
-    .locator("summary")
+    .locator("summary:visible")
     .filter({ hasText: "merged originals" })
     .waitFor({ state: "hidden" });
   assert.equal(notes[0].merged_into, null);
-  await pending.click();
+  if (
+    !(await page
+      .locator("article")
+      .getByText("Practice daily", { exact: true })
+      .first()
+      .isVisible())
+  )
+    await pending.click();
   await page
     .locator("article")
     .getByText("Practice daily", { exact: true })
@@ -345,14 +431,17 @@ try {
     text: "A morning practice plan",
   };
   await page.reload();
+  await tab("studio");
   const seed = page.getByRole("button", { name: /forgotten seed/i });
   const crossover = page.locator("details").filter({ hasText: "AI crossover" });
   await page.setViewportSize({ width: 360, height: 740 });
-  await crossover.locator("summary").click();
+  await crossover.locator("summary:visible").click();
   assert.equal(await crossover.locator("summary .truncate").isVisible(), false);
   assert.ok(await crossover.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await page.setViewportSize({ width: 1200, height: 800 });
-  for (const card of [seed, crossover]) {
+  for (const card of [crossover, seed]) {
+    if (card === seed) await tab("rediscover");
+    await card.waitFor();
     const border = await card.evaluate(
       (el) => getComputedStyle(el).borderTopColor,
     );
@@ -370,17 +459,18 @@ try {
       );
     }
   }
-  await crossover.locator("summary").click();
+  await tab("studio");
   await page.getByText("Choose thoughts for a crossover").click();
   const picker = page
     .locator("details")
     .filter({ hasText: "Choose thoughts for a crossover" });
   for (let i = 0; i < 2; i++) await picker.getByRole("checkbox").nth(i).check();
   await picker.getByText(/Generate Crossover/).click();
-  await picker.getByText(/Combined insight/).waitFor();
+  await picker.getByLabel("Crossover idea").waitFor();
   assert.equal(crosses.at(-1).length, 2);
   assert.equal(settings.daily.text, "A morning practice plan");
   await picker.getByText("dismiss").click();
+  await tab("garden");
   await pending.click();
   await page.getByTitle("Delete", { exact: true }).first().click();
   await page
@@ -392,7 +482,7 @@ try {
     await page.locator("body").evaluate((el) => getComputedStyle(el).color),
     "rgb(31, 26, 23)",
   );
-  await page.getByRole("button", { name: /semantic search/i }).click();
+  await page.getByRole("link", { name: /semantic search/i }).click();
   await page
     .getByLabel("Search all thoughts and extracted text")
     .fill("Practice");
@@ -408,6 +498,7 @@ try {
   await checkbox.check();
   await page.getByRole("button", { name: /synthesize selected/ }).click();
   await page.getByText(/AI unavailable/).waitFor();
+  await tab("garden");
   grouping = true;
   notes.splice(
     0,
@@ -423,13 +514,14 @@ try {
   );
   await page.reload();
   await page.getByRole("button", { name: /Movies.*1/ }).waitFor();
+  await add();
   await input.fill("Inception");
   await input.press("Enter");
   const group = page.locator("article").filter({ hasText: "Movies" });
   await group.getByRole("button", { name: /Movies.*2/ }).click();
   assert.equal(await group.getByTitle("Delete").count(), 2);
   assert.equal(notes.find((t) => t.content === "From").group_title, "");
-  await page.getByText("garden", { exact: true }).click();
+  await tab("garden");
   const search = page.getByPlaceholder(/search garden/);
   await search.fill("dream heist");
   await group.getByText("Inception", { exact: true }).waitFor();
@@ -464,11 +556,12 @@ try {
   await page
     .getByLabel("Manage category", { exact: true })
     .selectOption("Movies");
-  await page.getByLabel("Category name").fill("Films");
+  await page.getByRole("textbox", { name: "Category name" }).fill("Films");
   await page.getByRole("button", { name: "rename to Films" }).click();
   await page.getByRole("button", { name: /Films.*1/ }).waitFor();
   await page.reload();
   await page.getByRole("button", { name: /Films.*1/ }).waitFor();
+  await add();
   await page.getByText("category: Auto-categorize", { exact: true }).click();
   await page.getByLabel("Capture category").selectOption("Films");
   await input.fill("A manual choice");
@@ -493,7 +586,7 @@ try {
   };
   denyUpload = true;
   const denied = page.waitForEvent("dialog");
-  await page.locator("input[type=file]").setInputFiles(file);
+  await page.locator("section:visible input[type=file]").setInputFiles(file);
   await denied;
   const warning = alerts.pop();
   assert.match(warning, /Private image upload failed.*Access was denied/);
@@ -501,35 +594,37 @@ try {
   assert.equal(notes.filter((t) => t.image_url).length, 0);
   denyUpload = false;
   await input.waitFor();
-  await page.locator("input[type=file]").setInputFiles(file);
+  await page.locator("section:visible input[type=file]").setInputFiles(file);
   await page.getByText(/Extracted text .*saved in Garden/).waitFor();
   assert.equal(
     await page.getByLabel("Thought text").inputValue(),
     "A bright new day",
   );
   await page.getByText("cancel", { exact: true }).click();
-  await page.getByText("images", { exact: true }).click();
+  await tab("images");
   await page.getByAltText("Uploaded image").waitFor();
   assert.equal(
     await page.getByText("A bright new day", { exact: true }).count(),
     0,
   );
   assert.equal(await page.locator("textarea,select").count(), 0);
-  await page.getByText("garden", { exact: true }).click();
+  await tab("garden");
   await page.getByRole("button", { name: /Quotes.*1/ }).waitFor();
   assert.equal(await page.getByAltText("Uploaded image").count(), 0);
-  await page.getByText("home", { exact: true }).click();
-  await page.locator("input[type=file]").setInputFiles(file);
+  await add();
+  await page.locator("section:visible input[type=file]").setInputFiles(file);
   await page.getByAltText("Uploaded image").waitFor();
   assert.equal(notes.filter((t) => t.source_image_id).length, 1);
   assert.equal(notes.filter((t) => t.image_url).length, 1);
-  await page.getByText("garden", { exact: true }).click();
+  await tab("garden");
   const size = notes.length;
   await page.getByText("manage categories", { exact: true }).click();
   await page
     .getByLabel("Manage category", { exact: true })
     .selectOption("Films");
-  await page.getByLabel("Category name").fill("Screen stories");
+  await page
+    .getByRole("textbox", { name: "Category name" })
+    .fill("Screen stories");
   await page.getByText("merge categories", { exact: true }).click();
   await page.getByRole("checkbox", { name: "TV Shows" }).check();
   await page.getByText("merge into Screen stories", { exact: true }).click();
@@ -552,35 +647,50 @@ try {
         group_title,
         group_manual: true,
         content: "Topic " + i,
-        created_at: new Date().toISOString(),
+        created_at: new Date(Date.now() - 7 * 86400000).toISOString(),
         revision: 0,
       }),
     ),
   );
   await page.reload();
+  await tab("studio");
   await crossover
     .getByText("Combined insight " + (before + 1))
     .first()
     .waitFor({ state: "attached" });
   assert.ok(crosses.at(-1).length > 2);
+  await tab("rediscover");
+  await page.getByText("Weekly reflection", { exact: true }).click();
+  await page.getByText("Weekly themes", { exact: true }).waitFor();
+  await page.getByLabel("Reflection week").selectOption("2024-01-01");
+  await page.getByText("Archived week", { exact: true }).waitFor();
   await page.reload();
-  await crossover.locator("summary").waitFor();
+  await page.getByText("Weekly reflection", { exact: true }).waitFor();
   await page.getByRole("button", { name: "another", exact: true }).click();
   assert.equal(crosses.length, before + 1);
+  await page.getByText("Weekly reflection", { exact: true }).click();
+  await page.getByText("Weekly themes", { exact: true }).waitFor();
+  assert.equal(reflections, 1);
+  await page.getByText("Weekly reflection", { exact: true }).click();
   await page.setViewportSize({ width: 360, height: 740 });
-  await picker.locator("summary").click();
+  await tab("studio");
+  await picker.locator("summary:visible").click();
   for (const n of [3, 5]) {
     for (let i = 0; i < n; i++)
       await picker.getByRole("checkbox").nth(i).check();
     await picker.getByText(/Generate Crossover/).click();
-    await picker.getByText(/Combined insight/).waitFor();
+    await picker.getByLabel("Crossover idea").waitFor();
     assert.equal(crosses.at(-1).length, n);
     assert.equal(settings.daily.text, "Combined insight " + (before + 1));
     if (n === 5) {
       await picker.getByText("regenerate").click();
-      await picker
-        .getByText("Combined insight " + (before + 4), { exact: true })
-        .waitFor();
+      await page.waitForFunction(
+        (value) =>
+          Array.from(document.querySelectorAll("textarea")).some(
+            (el) => el.value === value,
+          ),
+        "Combined insight " + (before + 4),
+      );
       const saved = page.waitForResponse(
         (response) =>
           response.url().includes("/rest/v1/thoughts") &&
@@ -594,14 +704,127 @@ try {
     await picker.getByText("dismiss").click();
   }
   failCross = true;
-  await crossover.locator("summary").click();
+  await crossover.locator("summary:visible").click();
   await crossover.getByText("regenerate").click();
   await page.getByText(/Crossover unavailable/).waitFor();
   assert.equal(settings.daily.text, "Combined insight " + (before + 1));
-  await page.locator("summary").filter({ hasText: "account" }).click();
+  await tab("garden");
+  await tab("evolution");
+  await page.getByRole("button", { name: /Topic 0/ }).click();
+  await page.getByLabel("Close evolution").click();
+  await tab("roots");
+  await page.getByRole("button", { name: /Topic 0/ }).click();
+  await page.getByText(/find root connections/).waitFor();
+  await page.getByText("cancel", { exact: true }).click();
+  await tab("garden");
+  await page.getByRole("button", { name: /Design.*1/ }).click();
+  await page.getByLabel("Actions for Topic 0").click();
+  await page.getByText("Evolve Idea", { exact: true }).click();
+  const evolution = page.getByRole("dialog", { name: "Evolve Idea" });
+  await evolution.getByText(/1\/4 selected/).waitFor();
+  assert.equal(
+    await evolution.getByRole("checkbox", { name: /Topic 1/ }).isChecked(),
+    true,
+  );
+  await evolution.getByRole("checkbox", { name: /Topic 2/ }).check();
+  await evolution.getByText("develop idea", { exact: true }).click();
+  await evolution
+    .getByLabel("Evolved idea")
+    .fill("Edited idea for a rooftop garden");
+  await evolution.getByText("plant as new thought").click();
+  await evolution.waitFor({ state: "hidden" });
+  assert.equal(notes[0].content, "Edited idea for a rooftop garden");
+  assert.equal(notes[0].evolved_from, "500");
+  assert.equal(notes.find((t) => t.id === "500").content, "Topic 0");
+  await page.locator("summary:visible").filter({ hasText: "account" }).click();
   await page.getByText("sign out", { exact: true }).click();
   await page.getByText("sign in", { exact: true }).waitFor();
   assert.equal(await page.locator("article").count(), 0);
+  // Simulate a multipart OS share while signed out, using the actual installed worker.
+  async function share(image = false) {
+    await page.evaluate(async (image) => {
+      const form = document.createElement("form");
+      form.action = "/share";
+      form.method = "POST";
+      form.enctype = "multipart/form-data";
+      if (image) {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.name = "image";
+        const transfer = new DataTransfer();
+        transfer.items.add(
+          new File(
+            [await (await fetch("/garden-192.png")).blob()],
+            "test.png",
+            { type: "image/png" },
+          ),
+        );
+        input.multiple = true;
+        transfer.items.add(
+          new File(
+            [await (await fetch("/garden-512.png")).blob()],
+            "second.png",
+            { type: "image/png" },
+          ),
+        );
+        input.files = transfer.files;
+        form.append(input);
+      } else
+        for (const [name, value] of Object.entries({
+          text: "Shared insight",
+          url: "https://example.org/garden",
+        })) {
+          const input = document.createElement("input");
+          input.name = name;
+          input.value = value;
+          form.append(input);
+        }
+      document.body.append(form);
+      form.submit();
+    }, image);
+    await page.waitForURL(/capture#.+/);
+  }
+  await share();
+  await page.locator("input[type=email]").fill(account.email);
+  await page.locator("input[type=password]").fill("fixture");
+  await page.getByText("sign in", { exact: true }).click();
+  const capture = page.getByLabel("Capture text");
+  await page.waitForFunction(() =>
+    document.querySelector("textarea")?.value.includes("Shared insight"),
+  );
+  assert.equal(
+    await capture.inputValue(),
+    "Shared insight\nhttps://example.org/garden",
+  );
+  await page.getByText("Preview link").click();
+  await page.getByText(/No public preview/).waitFor();
+  const plantCapture = page.getByRole("button", { name: "Plant", exact: true });
+  await plantCapture.click();
+  await page.getByText(/Planted.*Open Garden/).waitFor();
+  assert.equal(notes[0].group_title, "Movies");
+  assert.ok(notes[0].capture_id);
+  await capture.fill("Quick capture example");
+  await plantCapture.click();
+  await page.getByText(/Planted.*Open Garden/).waitFor();
+  assert.equal(notes[0].content, "Quick capture example");
+  await page.locator("input[type=file]").setInputFiles({
+    name: "invalid.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("not an image"),
+  });
+  const countBeforeInvalid = notes.length;
+  await plantCapture.click();
+  await page.getByText(/Check the image format/).waitFor();
+  assert.equal(notes.length, countBeforeInvalid);
+  await share(true);
+  await page.getByAltText("Shared preview").first().waitFor();
+  await plantCapture.click();
+  await page.getByText(/Planted.*Open Garden/).waitFor();
+  assert.ok(notes[0].source_image_id);
+  assert.equal(notes[0].image_url, undefined);
+  assert.ok(notes[1].image_url);
+  assert.ok(notes[2].source_image_id);
+  assert.ok(notes[3].image_url);
   await page.goto("about:blank");
   await page.goto(
     base +
@@ -610,11 +833,11 @@ try {
   await page.getByText("set new password", { exact: true }).waitFor();
   await page.getByLabel("password", { exact: true }).fill("replacement");
   await page.getByText("set new password", { exact: true }).click();
-  await input.waitFor();
+  await home.waitFor();
   assert.ok(updated);
   assert.deepEqual(alerts, []);
   console.log(
-    "Passed: fixture registration, recovery, login, logout, responsive layout, browser PWA installability, pinning, image upload and repeated OCR, non-AI capture, favourite, duplicate, restore, edit, reload, delete, Workbench fallback, migration, ambiguous input, semantic parent lookup, moving and editing grouped entries",
+    "Passed: V3 share handoff, Quick Capture, weekly history and caching, evolution, fixture registration, recovery, login, logout, responsive layout, browser PWA installability, pinning, image upload and repeated OCR, non-AI capture, favourite, duplicate, restore, edit, reload, delete, Workbench fallback, migration, ambiguous input, semantic parent lookup, moving and editing grouped entries",
   );
 } finally {
   server.kill();

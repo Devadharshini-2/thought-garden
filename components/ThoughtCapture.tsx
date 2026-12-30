@@ -59,6 +59,47 @@ interface ThoughtCaptureProps {
   onVoiceInput: () => void;
 }
 
+export function CaptureTools({
+  fileInputRef,
+  isSaving,
+  isExtracting,
+  isListening,
+  onVoiceInput,
+}: Pick<ThoughtCaptureProps, "fileInputRef" | "isSaving" | "isExtracting" | "isListening"> & {
+  onVoiceInput?: () => void;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => fileInputRef.current?.click()}
+        disabled={isExtracting || isSaving}
+        aria-label="Add images"
+        title="Add images and extract text"
+        className="w-11 h-11 rounded-full border-2 border-black bg-[#EFE6D8] hover:bg-[#E5D7C3] flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
+      >
+        <FolderVineIcon />
+      </button>
+
+      {onVoiceInput && (
+        <button
+          type="button"
+          onClick={onVoiceInput}
+          disabled={isSaving}
+          aria-label={isListening ? "Stop recording" : "Speak a thought"}
+          aria-pressed={isListening}
+          title={isListening ? "Stop recording" : "Speak a thought with the microphone"}
+          className={`w-11 h-11 rounded-full border-2 border-black flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer ${
+            isListening ? "bg-[#FFB6C1] animate-pulse" : "bg-[#FFF7F9] hover:bg-[#FFE8EF]"
+          }`}
+        >
+          <LotusMicIcon />
+        </button>
+      )}
+    </>
+  );
+}
+
 export function ThoughtCapture({
   thoughtText,
   onChangeThoughtText,
@@ -114,27 +155,13 @@ export function ThoughtCapture({
           className="w-full min-h-20 max-h-[max(6rem,24dvh)] resize-none [field-sizing:content] bg-transparent leading-relaxed text-base py-1 text-[#1F1A17] placeholder-[#625852] focus:outline-none px-1"
         />
 
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isExtracting || isSaving}
-          title="Upload image & extract text"
-          className="w-11 h-11 rounded-full border-2 border-black bg-[#EFE6D8] hover:bg-[#E5D7C3] flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
-        >
-          <FolderVineIcon />
-        </button>
-
-        <button
-          type="button"
-          onClick={onVoiceInput}
-          disabled={isSaving}
-          title="Speak a thought"
-          className={`w-11 h-11 rounded-full border-2 border-black flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer ${
-            isListening ? "bg-[#FFB6C1] animate-pulse" : "bg-[#FFF7F9] hover:bg-[#FFE8EF]"
-          }`}
-        >
-          <LotusMicIcon />
-        </button>
+        <CaptureTools
+          fileInputRef={fileInputRef}
+          isSaving={isSaving}
+          isExtracting={isExtracting}
+          isListening={isListening}
+          onVoiceInput={onVoiceInput}
+        />
         <span className="hidden lg:inline text-xs font-mono text-[#5C534E]">Enter to save · Shift+Enter for a new line</span>
         <button
           type="submit"

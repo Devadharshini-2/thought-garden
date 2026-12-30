@@ -9,6 +9,7 @@ import {
 } from "../types/garden";
 
 interface ThoughtEditorProps {
+  parent?: Thought;
   saving: boolean;
   editingThought: Thought | null;
   editContent: string;
@@ -28,6 +29,7 @@ interface ThoughtEditorProps {
 }
 
 export function ThoughtEditor({
+  parent,
   saving,
   editingThought,
   editContent,
@@ -139,6 +141,14 @@ export function ThoughtEditor({
               <p className="font-mono text-xs mb-2">
                 Extracted text · saved in Garden. Review or correct below.
               </p>
+            )}
+            {parent && (
+              <button
+                className="mb-2 block w-full truncate text-left text-sm underline"
+                onClick={() => onOpenConnectedThought(parent)}
+              >
+                Evolved from: {parent.content}
+              </button>
             )}
             <textarea
               aria-label="Thought text"

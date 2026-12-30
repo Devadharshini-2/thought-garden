@@ -90,17 +90,22 @@ export function CategoryMenu({
             </select>
           </label>
         )}
-        <input
-          aria-label="Category name"
-          placeholder="new category name"
-          maxLength={80}
-          className="border rounded-lg bg-white p-1 min-w-0 max-w-full"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button disabled={!valid} onClick={() => apply("create")}>
-          create category
-        </button>
+        {!capture && (
+          <>
+            {" "}
+            <input
+              aria-label="Category name"
+              placeholder="new category name"
+              maxLength={80}
+              className="border rounded-lg bg-white p-1 min-w-0 max-w-full"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <button disabled={!valid} onClick={() => apply("create")}>
+              create category
+            </button>
+          </>
+        )}
         {!capture && !!titles.length && (
           <div className="w-full flex flex-wrap items-center gap-2">
             <select

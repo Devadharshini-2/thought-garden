@@ -7,16 +7,22 @@ export function ImageGallery({
   archive,
   retry,
   remove,
+  edit,
   favourite,
 }: {
   images: Thought[];
   archive: Thought[];
   retry: (image: Thought) => void;
   remove: (e: React.MouseEvent, id: string) => void;
+  edit: (t: Thought) => void;
   favourite: (e: React.MouseEvent, t: Thought) => void;
 }) {
   const preview = useRef<HTMLDialogElement>(null);
-  const linked = new Set(archive.map((t) => t.source_image_id));
+  const linked = new Map(
+    archive
+      .filter((t) => t.source_image_id && !t.merged_into)
+      .map((t) => [t.source_image_id, t]),
+  );
   return (
     <>
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -42,7 +48,14 @@ export function ImageGallery({
               />
             </button>
             <div className="flex flex-wrap items-center justify-end font-mono text-xs [&_button]:min-h-10 [&_button]:min-w-10">
-              {!linked.has(String(image.id)) && (
+              {linked.has(String(image.id)) ? (
+                <button
+                  className="mr-auto underline"
+                  onClick={() => edit(linked.get(String(image.id))!)}
+                >
+                  Edit text
+                </button>
+              ) : (
                 <button
                   className="mr-auto underline"
                   onClick={() => retry(image)}
@@ -50,10 +63,15 @@ export function ImageGallery({
                   retry OCR
                 </button>
               )}
-              <button title="Favourite" onClick={(e) => favourite(e, image)}>
+              <button
+                aria-label="Favourite image"
+                title="Favourite"
+                onClick={(e) => favourite(e, image)}
+              >
                 {image.is_favourite ? "⭐" : "☆"}
               </button>
               <button
+                aria-label="Delete image"
                 title="Delete image"
                 onClick={(e) => {
                   if (confirm("Delete this image? Its text note will be kept."))

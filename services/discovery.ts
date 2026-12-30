@@ -139,3 +139,36 @@ export function crossoverSources(pool: Thought[], previous: string[][]) {
   }
   return best;
 }
+
+export function completedWeek(pool: Thought[], now = new Date()) {
+  const end = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - ((now.getDay() + 6) % 7),
+  );
+  const start = new Date(end);
+  start.setDate(start.getDate() - 7);
+  const key = [
+    start.getFullYear(),
+    String(start.getMonth() + 1).padStart(2, "0"),
+    String(start.getDate()).padStart(2, "0"),
+  ].join("-");
+  const entries = pool.filter((t) => {
+    const at = Date.parse(t.created_at);
+    return (
+      !t.image_url &&
+      !t.merged_into &&
+      at >= start.getTime() &&
+      at < end.getTime()
+    );
+  });
+  // Sample across the week, rather than just taking the latest eight.
+  const notes =
+    entries.length <= 8
+      ? entries
+      : Array.from(
+          { length: 8 },
+          (_, i) => entries[Math.round((i * (entries.length - 1)) / 7)],
+        );
+  return { key, notes };
+}

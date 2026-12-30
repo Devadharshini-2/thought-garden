@@ -1,3 +1,5 @@
+import { IdeaEditor } from "./IdeaEditor";
+import { ThoughtPicker } from "./ThoughtPicker";
 import { supabase } from "../lib/supabase";
 import { useState, useEffect, useEffectEvent, useRef } from "react";
 import { generate } from "../services/aiService";
@@ -20,28 +22,33 @@ type Daily = {
 };
 const settings = () => supabase.from("garden_settings");
 export function Recommendations({
+  mode,
   userId,
   pool,
   open,
   save,
 }: {
+  mode: "studio" | "seeds";
   userId: string;
   pool: Thought[];
   open: (t: Thought) => void;
-  save: (text: string) => void;
+  save: (text: string) => Promise<boolean>;
 }) {
+  const [edited, edit] = useState<string>();
+  const [saved, setSaved] = useState("");
   const [daily, setDaily] = useState<Daily>();
   const [history, setHistory] = useState<History>([]);
   const [selected, select] = useState<string[]>([]);
-  const [manual, setManual] = useState("");
+  const [manual, setManual] = useState<string>();
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [query, search] = useState("");
+
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
   const running = useRef(false);
   const chosen = selected.flatMap((id) =>
     pool.filter((t) => String(t.id) === String(id)),
   );
+  const seedsOnly = mode === "seeds";
   async function run(mode: "auto" | "another" | "refresh" | "manual") {
     if (
       running.current ||
@@ -71,9 +78,10 @@ export function Recommendations({
         : [];
       setHistory(recent);
       if (
-        mode === "another" ||
-        due(recent[0]?.at) ||
-        !pool.some((t) => t.id === recent[0]?.id)
+        seedsOnly &&
+        (mode === "another" ||
+          due(recent[0]?.at) ||
+          !pool.some((t) => t.id === recent[0]?.id))
       ) {
         let visits = {};
         try {
@@ -87,7 +95,12 @@ export function Recommendations({
           .upsert({ user_id: userId, recent: next })
           .throwOnError();
       }
+      if (!seedsOnly && !data)
+        await settings()
+          .upsert({ user_id: userId }, { ignoreDuplicates: true })
+          .throwOnError();
       if (
+        seedsOnly ||
         mode === "another" ||
         pool.length < 2 ||
         Number(last.lease) > Date.now()
@@ -136,6 +149,7 @@ export function Recommendations({
         .single()
         .throwOnError();
       setDaily(next);
+      edit(undefined);
       if (!text) report("Crossover unavailable. Try again in a minute.");
     } catch {
       report("Could not sync recommendations. Try again later.");
@@ -154,7 +168,7 @@ export function Recommendations({
     resume();
     document.addEventListener("visibilitychange", resume);
     return () => document.removeEventListener("visibilitychange", resume);
-  }, [userId, available]);
+  }, [userId, available, seedsOnly]);
   const seed = pool.find((t) => t.id === history[0]?.id);
   const seedMissing = !!history.length && !seed;
   useEffect(() => {
@@ -165,9 +179,15 @@ export function Recommendations({
       pool.filter((t) => String(t.id) === String(id)),
     ) ?? [];
   function idea(text: string, notes: Thought[], custom = false) {
+    const value = custom ? text : (edited ?? text);
     return (
       <div className="mt-3 flex flex-col items-start gap-2 [overflow-wrap:anywhere]">
-        <p className="leading-relaxed mb-1">{text}</p>
+        <IdeaEditor
+          label="Crossover idea"
+          value={value}
+          change={custom ? setManual : edit}
+          busy={busy}
+        />
         {notes.map((t, i) => (
           <button
             key={t.id}
@@ -178,8 +198,19 @@ export function Recommendations({
           </button>
         ))}
         <div className="flex flex-wrap gap-4 font-bold">
-          <button className="py-2" onClick={() => save(text)}>
-            + plant idea
+          <button
+            className="py-2"
+            disabled={busy || !value.trim() || saved === value}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                if (await save(value.trim())) setSaved(value);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {saved === value ? "Planted" : "+ plant idea"}
           </button>
           <button
             disabled={busy}
@@ -191,9 +222,8 @@ export function Recommendations({
             <button
               disabled={busy}
               onClick={() => {
-                setManual("");
+                setManual(undefined);
                 select([]);
-                search("");
               }}
             >
               dismiss
@@ -205,7 +235,7 @@ export function Recommendations({
   }
   return (
     <div className="font-mono text-sm leading-5 text-[#1F1A17]">
-      {seed && (
+      {mode === "seeds" && seed && (
         <div className="flex gap-2 items-baseline">
           <button
             className="mb-3 text-left block truncate w-full bg-[#EBF5E6] text-[#1F1A17] border border-[#4E6E49] rounded-xl p-2 cursor-pointer"
@@ -224,22 +254,24 @@ export function Recommendations({
           )}
         </div>
       )}
-      {daily?.text && sources.length === daily.ids.length && (
-        <details className="mb-3 bg-[#FFF8E1] text-[#1F1A17] border border-[#806120] rounded-xl p-3 sm:p-4 group [overflow-wrap:anywhere]">
-          <summary className="flex items-center gap-2 cursor-pointer rounded focus-visible:outline-offset-4 list-none [&::-webkit-details-marker]:hidden">
-            <span aria-hidden className="text-xs group-open:rotate-90">
-              ▶
-            </span>
-            <strong className="shrink-0">AI crossover</strong>
-            <span className="min-w-0 truncate group-open:hidden">
-              {daily.text}
-            </span>
-          </summary>
+      {mode === "studio" &&
+        daily?.text &&
+        sources.length === daily.ids.length && (
+          <details className="mb-3 bg-[#FFF8E1] text-[#1F1A17] border border-[#806120] rounded-xl p-3 sm:p-4 group [overflow-wrap:anywhere]">
+            <summary className="flex items-center gap-2 cursor-pointer rounded focus-visible:outline-offset-4 list-none [&::-webkit-details-marker]:hidden">
+              <span aria-hidden className="text-xs group-open:rotate-90">
+                ▶
+              </span>
+              <strong className="shrink-0">AI crossover</strong>
+              <span className="min-w-0 truncate group-open:hidden">
+                {daily.text}
+              </span>
+            </summary>
 
-          {idea(daily.text, sources)}
-        </details>
-      )}
-      {pool.length >= 2 && (
+            {idea(daily.text, sources)}
+          </details>
+        )}
+      {mode === "studio" && pool.length >= 2 && (
         <details
           onToggle={(event) => setPickerOpen(event.currentTarget.open)}
           className="mb-3 rounded-xl border border-[#806120] bg-[#FFF8E1] px-3"
@@ -247,52 +279,16 @@ export function Recommendations({
           <summary className="cursor-pointer py-3 font-bold">
             Choose thoughts for a crossover
           </summary>
-          {!pickerOpen ? null : manual ? (
+          {!pickerOpen ? null : manual !== undefined ? (
             idea(manual, chosen, true)
           ) : (
             <>
-              <input
-                className="w-full border rounded-lg p-2 text-base"
-                aria-label="Search thoughts or categories"
-                placeholder="Search thoughts or categories"
-                value={query}
-                onChange={(e) => search(e.target.value)}
-              />
-              <div className="max-h-[36dvh] overflow-auto">
-                {pool
-                  .filter((t) =>
-                    (t.group_title + " " + t.content)
-                      .toLowerCase()
-                      .includes(query.toLowerCase()),
-                  )
-                  .map((t) => {
-                    const checked = selected.includes(t.id);
-                    return (
-                      <label
-                        className="flex gap-3 items-center py-3 border-b [overflow-wrap:anywhere]"
-                        key={t.id}
-                      >
-                        <input
-                          type="checkbox"
-                          className="size-5 shrink-0"
-                          disabled={busy || (!checked && selected.length >= 5)}
-                          checked={checked}
-                          onChange={() =>
-                            select(
-                              checked
-                                ? selected.filter((id) => id !== t.id)
-                                : [...selected, t.id],
-                            )
-                          }
-                        />
-                        <span className="line-clamp-3">
-                          {t.group_title && <b>{t.group_title} &middot; </b>}
-                          {t.content}
-                        </span>
-                      </label>
-                    );
-                  })}
-              </div>
+              <ThoughtPicker
+                pool={pool}
+                selected={selected}
+                select={select}
+                busy={busy}
+              />{" "}
               <button
                 className="py-3 font-bold disabled:opacity-60"
                 disabled={busy || chosen.length < 2}
@@ -304,6 +300,17 @@ export function Recommendations({
           )}
         </details>
       )}
+      {mode === "studio" &&
+        pool.length >= 2 &&
+        !busy &&
+        !daily?.text &&
+        !error && (
+          <p>
+            No automatic combination yet. Choose different thoughts or try again
+            later.
+          </p>
+        )}
+      {busy && <p role="status">Preparing ideas…</p>}
       {error && <p role="status">{error}</p>}
     </div>
   );

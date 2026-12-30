@@ -84,3 +84,22 @@ test("diverse sets, capped at five, avoid recent combinations", () => {
     combination(ids),
   );
 });
+
+import { completedWeek } from "../services/discovery.ts";
+test("completed local Monday week, across year and DST boundaries", () => {
+  const note = (id, d) => ({ ...a, id, created_at: d.toISOString() });
+  const week = completedWeek(
+    [
+      note("start", new Date(2025, 11, 29)),
+      note("end", new Date(2026, 0, 4, 23, 59)),
+      note("next", new Date(2026, 0, 5)),
+    ],
+    new Date(2026, 0, 6),
+  );
+  assert.equal(week.key, "2025-12-29");
+  assert.deepEqual(
+    week.notes.map((t) => t.id),
+    ["start", "end"],
+  );
+  assert.equal(completedWeek([], new Date(2026, 2, 9)).key, "2026-03-02");
+});

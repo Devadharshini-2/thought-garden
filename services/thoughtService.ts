@@ -17,7 +17,7 @@ async function pages<T>(load: (offset: number) => PromiseLike<{ data: T[] }>) {
     if (data.length < 500) return rows;
   }
 }
-export async function fetchGardenData(): Promise<{
+export async function fetchGardenData(quick = false): Promise<{
   thoughts: Thought[];
   categories: GardenCategory[];
   collections: GardenCollection[];
@@ -41,24 +41,28 @@ export async function fetchGardenData(): Promise<{
         .range(offset, offset + 499)
         .throwOnError(),
     ),
-    pages<GardenCollection>((offset) =>
-      supabase
-        .from("collections")
-        .select("*")
-        .order("created_at")
-        .order("id")
-        .range(offset, offset + 499)
-        .throwOnError(),
-    ),
-    pages<{ thought_id: string; collection_id: string }>((offset) =>
-      supabase
-        .from("thought_collections")
-        .select("thought_id,collection_id")
-        .order("thought_id")
-        .order("collection_id")
-        .range(offset, offset + 499)
-        .throwOnError(),
-    ),
+    quick
+      ? []
+      : pages<GardenCollection>((offset) =>
+          supabase
+            .from("collections")
+            .select("*")
+            .order("created_at")
+            .order("id")
+            .range(offset, offset + 499)
+            .throwOnError(),
+        ),
+    quick
+      ? []
+      : pages<{ thought_id: string; collection_id: string }>((offset) =>
+          supabase
+            .from("thought_collections")
+            .select("thought_id,collection_id")
+            .order("thought_id")
+            .order("collection_id")
+            .range(offset, offset + 499)
+            .throwOnError(),
+        ),
   ]);
   const colById = new Map<string, GardenCollection>(
     (colsData || []).map((c: GardenCollection) => [c.id, c]),
@@ -183,6 +187,8 @@ export async function insertThoughtRecord(payload: {
   group_manual?: boolean;
   image_fingerprint?: string;
   source_image_id?: string;
+  evolved_from?: string;
+  capture_id?: string;
   roots: Thought["roots"];
   merged_into: string | null;
   content: string;
@@ -206,6 +212,8 @@ export async function insertThoughtRecord(payload: {
     group_manual: payload.group_manual ?? false,
     image_fingerprint: payload.image_fingerprint,
     source_image_id: payload.source_image_id,
+    capture_id: payload.capture_id,
+    evolved_from: payload.evolved_from,
     roots: payload.roots,
     merged_into: payload.merged_into,
     is_favourite: payload.is_favourite ?? false,

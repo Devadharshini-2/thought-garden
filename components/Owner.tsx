@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
@@ -14,6 +15,16 @@ export function Account({ user }: { user: User }) {
       </summary>
       <div className="absolute right-0 mt-2 w-60 max-w-[85vw] bg-[#FFFDF7] rounded-xl border-2 border-black p-4 shadow-[3px_3px_0px_#000]">
         <p className="[overflow-wrap:anywhere]">{user.email}</p>
+        <Link
+          prefetch={false}
+          href="/"
+          className="block mt-3 underline font-bold"
+        >
+          Quick Capture
+        </Link>
+        <a href="/garden#guide" className="block mt-3 underline">
+          Guide &amp; settings help
+        </a>
         <button
           className="mt-3 underline font-bold cursor-pointer"
           onClick={async () => {
@@ -43,14 +54,22 @@ export function Owner({
       void navigator.serviceWorker
         .register("/sw.js", { updateViaCache: "none" })
         .catch(() => {});
-    for (const k of Object.keys(localStorage))
-      if (k.startsWith("garden-daily:")) localStorage.removeItem(k);
+    try {
+      for (const k of Object.keys(localStorage))
+        if (k.startsWith("garden-daily:")) localStorage.removeItem(k);
+    } catch {
+      /* Storage unavailable */
+    }
     let activeId: string | undefined;
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       // End the old document, including pending OCR and classification, at an account boundary.
       if (activeId && activeId !== session?.user.id) {
         setUser(null);
-        location.replace(location.origin + "/");
+        location.replace(
+          location.pathname === "/capture"
+            ? location.href
+            : location.origin + "/",
+        );
         return;
       }
       activeId = session?.user.id;
@@ -88,7 +107,9 @@ export function Owner({
             const form = new FormData(e.currentTarget);
             const email = String(form.get("email")).trim(),
               password = String(form.get("password"));
-            const redirectTo = location.origin + "/";
+            const redirectTo =
+              location.origin +
+              (location.pathname === "/garden" ? "/garden" : "/");
             setPending(true);
             setMessage("");
             try {

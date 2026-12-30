@@ -7,7 +7,7 @@ import {
 } from "../types/garden";
 import { duplicate, localMatches, words } from "./discovery";
 
-async function ask(action: string, input: unknown) {
+export async function ask(action: string, input: unknown) {
   try {
     const { data } = await supabase.auth.getSession();
     if (!data.session) return null;
@@ -37,14 +37,18 @@ function sources(notes: Thought[]) {
   }));
 }
 export async function generate(
-  action: "synthesis" | "crossover",
+  action: "synthesis" | "crossover" | "reflection" | "evolve",
   topic: string,
   notes: Thought[],
 ) {
   if (!notes.length) return "";
   const result = await ask(action, {
     topic: topic.slice(0, 600),
-    sources: sources(notes),
+    sources: sources(notes).map(({ number, content, category }) => ({
+      number,
+      content,
+      category,
+    })),
   });
   return typeof result?.text === "string"
     ? result.text.trim().slice(0, 1500)
@@ -77,6 +81,46 @@ export async function indexNote(t: Thought, vec?: number[] | null) {
   });
   return !error;
 }
+async function embedding(
+  text: string,
+  note?: Thought,
+): Promise<number[] | null> {
+  if (note) {
+    const { data } = await supabase
+      .from("garden_vectors")
+      .select("embedding")
+      .eq("seed", String(note.id))
+      .maybeSingle();
+    if (data?.embedding)
+      return typeof data.embedding === "string"
+        ? JSON.parse(data.embedding)
+        : data.embedding;
+  }
+  return ask("embed", text.slice(0, 5000));
+}
+async function relatedThoughts(
+  pool: Thought[],
+  vec: number[] | null,
+  skip: string,
+) {
+  const scores = await nearest(vec, skip).catch(
+    () => new Map<string, number>(),
+  );
+  const related = pool
+    .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.67)
+    .sort((a, b) => scores.get(String(b.id))! - scores.get(String(a.id))!)
+    .slice(0, 6);
+  return { related, scores };
+}
+export async function evolutionSources(original: Thought, pool: Thought[]) {
+  const vec = await embedding(words(original), original);
+  const { related } = await relatedThoughts(
+    pool.filter((t) => t.id !== original.id),
+    vec,
+    String(original.id),
+  );
+  return related.slice(0, 3);
+}
 export async function organize(
   content: string,
   pool: Thought[],
@@ -93,35 +137,16 @@ export async function organize(
   );
   if (unchanged && unchanged.id !== skip && !manual) {
     return {
-      group_title: null,
+      group_title: unchanged.group_title??null,
       tag: unchanged.collection || "general",
       vec: null,
       roots: [],
       merged_into: String(unchanged.id),
     };
   }
-  let vec: number[] | null = null;
-  if (unchanged) {
-    const { data } = await supabase
-      .from("garden_vectors")
-      .select("embedding")
-      .eq("seed", String(unchanged.id))
-      .maybeSingle();
-    if (data?.embedding)
-      vec =
-        typeof data.embedding === "string"
-          ? JSON.parse(data.embedding)
-          : data.embedding;
-  }
-  vec ??= await ask("embed", content.slice(0, 5000));
-  const scores = await nearest(vec, skip).catch(
-    () => new Map<string, number>(),
-  );
-  const candidates = pool.filter((t) => !t.merged_into && t.id !== skip);
-  const related = candidates
-    .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.67)
-    .sort((a, b) => scores.get(String(b.id))! - scores.get(String(a.id))!)
-    .slice(0, 6);
+  const vec = await embedding(content, unchanged);
+  const candidates = pool.filter((t) => t.id !== skip);
+  const { related, scores } = await relatedThoughts(candidates, vec, skip);
   const result = await ask(manual ? "connect" : "organize", {
     content: content.slice(0, 5000),
     sources: sources(related),

@@ -10,8 +10,10 @@ export interface GardenCollection {
   description?: string | null;
 }
 
-export type CategoryGroup = {title:string; aliases:string[]};
+export type CategoryGroup = { title: string; aliases: string[] };
 export interface Thought {
+  evolved_from?: string | null;
+  capture_id?: string | null;
   source_image_id?: string | null;
   image_fingerprint?: string | null;
   archived_transcript?: boolean;
