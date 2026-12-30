@@ -66,6 +66,10 @@ try {
     aud: "authenticated",
     email: "owner@example.test",
   };
+  const crosses = [];
+  let failCross = false;
+  let retryFrom = false;
+  let lastGroup;
   let grouping = false;
   const category = { id: "1", name: "general" };
   const base = "http://127.0.0.1:" + port;
@@ -73,11 +77,23 @@ try {
     const req = route.request(),
       url = new URL(req.url()),
       path = url.pathname;
+    if (
+      url.pathname === "/api/garden" &&
+      req.postDataJSON().action === "crossover"
+    ) {
+      crosses.push(req.postDataJSON().input.sources);
+      return failCross
+        ? route.fulfill({ status: 503 })
+        : route.fulfill({
+            json: { text: "Combined insight " + crosses.length },
+          });
+    }
     if (grouping && url.pathname === "/api/garden") {
       const { action, input } = req.postDataJSON();
       if (action === "embed") return route.fulfill({ json: [1, 0] });
       if (action === "answer")
         return route.fulfill({ json: { ids: ["3"], text: "" } });
+      if (action === "group") lastGroup = input;
       if (action === "group")
         return route.fulfill({
           json: {
@@ -89,7 +105,8 @@ try {
                   : content === "A bright new day"
                     ? "Quotes"
                     : "Movies",
-              confidence: content === "From" ? 0.4 : 0.98,
+              confidence:
+                content === "From" ? (retryFrom ? "0.78" : 0.4) : 0.98,
             })),
           },
         });
@@ -139,7 +156,8 @@ try {
     }
     if (path.endsWith("/logout")) return reply({});
     if (path.endsWith("/garden_settings")) {
-      if (req.method() === "POST") Object.assign(settings, body);
+      if (["POST", "PATCH"].includes(req.method()))
+        Object.assign(settings, body);
       return reply([settings]);
     }
     if (path.endsWith("/token"))
@@ -288,6 +306,8 @@ try {
     await input.waitFor();
   };
   await plant();
+  await page.getByRole("button", { name: /forgotten seed/i }).waitFor();
+  assert.equal(crosses.length, 0);
   const pending = page.getByRole("button", { name: /Needs organization/ });
   await pending.click();
   await page.getByText("Practice daily", { exact: true }).first().waitFor();
@@ -351,6 +371,16 @@ try {
     }
   }
   await crossover.locator("summary").click();
+  await page.getByText("Choose thoughts for a crossover").click();
+  const picker = page
+    .locator("details")
+    .filter({ hasText: "Choose thoughts for a crossover" });
+  for (let i = 0; i < 2; i++) await picker.getByRole("checkbox").nth(i).check();
+  await picker.getByText(/Generate Crossover/).click();
+  await picker.getByText(/Combined insight/).waitFor();
+  assert.equal(crosses.at(-1).length, 2);
+  assert.equal(settings.daily.text, "A morning practice plan");
+  await picker.getByText("dismiss").click();
   await pending.click();
   await page.getByTitle("Delete", { exact: true }).first().click();
   await page
@@ -445,6 +475,17 @@ try {
   await input.press("Enter");
   await page.getByRole("button", { name: /Films.*2/ }).waitFor();
   assert.equal(notes[0].group_manual, true);
+  retryFrom = true;
+  await page.getByText(/retry organizing/).click();
+  await page.getByRole("button", { name: /TV Shows.*1/ }).waitFor();
+  assert.ok(
+    lastGroup.existing.some(
+      ([title, , examples]) =>
+        title === "Films" && examples.includes("A manual choice"),
+    ),
+  );
+  assert.equal(notes[0].group_manual, true);
+  assert.equal(notes[0].group_title, "Films");
   const file = {
     name: "quote.png",
     mimeType: "image/png",
@@ -470,6 +511,62 @@ try {
   await page.getByAltText("Uploaded image").waitFor();
   assert.equal(notes.filter((t) => t.source_image_id).length, 1);
   assert.equal(notes.filter((t) => t.image_url).length, 1);
+  const before = crosses.length;
+  settings.daily.at = Date.now() - 86400001;
+  settings.daily.lease = 0;
+  notes.push(
+    ...["Design", "Nature", "Startup Ideas", "Reading", "Recipes"].map(
+      (group_title, i) => ({
+        id: String(500 + i),
+        group_title,
+        group_manual: true,
+        content: "Topic " + i,
+        created_at: new Date().toISOString(),
+        revision: 0,
+      }),
+    ),
+  );
+  await page.reload();
+  await crossover
+    .getByText("Combined insight " + (before + 1))
+    .first()
+    .waitFor({ state: "attached" });
+  assert.ok(crosses.at(-1).length > 2);
+  await page.reload();
+  await crossover.locator("summary").waitFor();
+  await page.getByRole("button", { name: "another", exact: true }).click();
+  assert.equal(crosses.length, before + 1);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await picker.locator("summary").click();
+  for (const n of [3, 5]) {
+    for (let i = 0; i < n; i++)
+      await picker.getByRole("checkbox").nth(i).check();
+    await picker.getByText(/Generate Crossover/).click();
+    await picker.getByText(/Combined insight/).waitFor();
+    assert.equal(crosses.at(-1).length, n);
+    assert.equal(settings.daily.text, "Combined insight " + (before + 1));
+    if (n === 5) {
+      await picker.getByText("regenerate").click();
+      await picker
+        .getByText("Combined insight " + (before + 4), { exact: true })
+        .waitFor();
+      const saved = page.waitForResponse(
+        (response) =>
+          response.url().includes("/rest/v1/thoughts") &&
+          response.request().method() === "POST",
+      );
+      await picker.getByText("+ plant idea").click();
+      assert.ok((await saved).ok());
+      assert.equal(notes[0].content, "Combined insight " + (before + 4));
+      assert.equal(settings.daily.text, "Combined insight " + (before + 1));
+    }
+    await picker.getByText("dismiss").click();
+  }
+  failCross = true;
+  await crossover.locator("summary").click();
+  await crossover.getByText("regenerate").click();
+  await page.getByText(/Crossover unavailable/).waitFor();
+  assert.equal(settings.daily.text, "Combined insight " + (before + 1));
   await page.locator("summary").filter({ hasText: "account" }).click();
   await page.getByText("sign out", { exact: true }).click();
   await page.getByText("sign in", { exact: true }).waitFor();

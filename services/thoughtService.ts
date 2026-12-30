@@ -282,7 +282,10 @@ export async function assignGroup(
     .eq("id", t.id)
     .eq("revision", t.revision)
     .is("merged_into", null);
-  if (!manual) query = query.is("group_title", null).eq("group_manual", false);
+  if (!manual)
+    query = query
+      .or('group_title.is.null,group_title.eq.""')
+      .eq("group_manual", false);
   const { data } = await query
     .select("group_title,group_manual")
     .maybeSingle()
@@ -291,12 +294,15 @@ export async function assignGroup(
 }
 
 export async function fetchGroups(): Promise<CategoryGroup[]> {
-  const { data, error } = await supabase
-    .from("garden_groups")
-    .select("title,aliases")
-    .order("title");
-  if (error && error.code !== "PGRST205") throw error;
-  return data ?? [];
+  return pages<CategoryGroup>(async (offset) => {
+    const { data, error } = await supabase
+      .from("garden_groups")
+      .select("title,aliases")
+      .order("title")
+      .range(offset, offset + 499);
+    if (error && error.code !== "PGRST205") throw error;
+    return { data: data ?? [] };
+  });
 }
 export async function manageGroup(
   operation: string,

@@ -18,6 +18,7 @@ type Props = Omit<ThoughtCardProps, "thought"> & {
   titles: string[];
   entries: Thought[];
   pool: Thought[];
+  retry: (batch: Thought[]) => void;
   searching: boolean;
   move: (t: Thought, title: string) => void;
 };
@@ -26,10 +27,12 @@ export function NoteCard({
   titles,
   entries,
   pool,
+  retry,
   searching,
   move,
   ...actions
 }: Props) {
+  const [offset, setOffset] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const title = entries[0].group_title || "Needs organization";
   function entry(t: Thought) {
@@ -54,8 +57,23 @@ export function NoteCard({
   const ordered = searching
     ? [...entries, ...members.filter((t) => !entries.includes(t))]
     : members;
+  const pending = ordered.filter((t) => !t.group_title && !t.group_manual);
   return (
     <article className="min-w-0 self-start bg-white border-2 border-black rounded-xl p-4 shadow-[3px_3px_0px_#000] text-sm [overflow-wrap:anywhere]">
+      {!!pending.length && (
+        <button
+          className="font-mono underline text-xs py-3"
+          onClick={() => {
+            const start = offset % pending.length;
+            retry(
+              [...pending.slice(start), ...pending.slice(0, start)].slice(0, 5),
+            );
+            setOffset(start + 5);
+          }}
+        >
+          retry organizing ({Math.min(5, pending.length)})
+        </button>
+      )}
       <button
         className="flex items-center gap-2 w-full text-left cursor-pointer"
         aria-expanded={expanded}
@@ -83,7 +101,19 @@ export function NoteCard({
       )}
       {(expanded || searching) && (
         <div className="grid gap-4 mt-3">
-          {(expanded ? ordered : entries).map(entry)}
+          {(expanded ? ordered : entries).map((t) => (
+            <div key={t.id}>
+              {entry(t)}
+              {pending.length > 1 && !t.group_manual && !t.group_title && (
+                <button
+                  className="font-mono underline text-xs py-3"
+                  onClick={() => retry([t])}
+                >
+                  retry this thought
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </article>

@@ -31,7 +31,7 @@ function sources(notes: Thought[]) {
     number: i + 1,
     id: String(t.id),
     content: words(t).slice(0, 1300),
-    category: t.collection,
+    category: t.group_title || t.collection,
     group: t.group_title,
     date: t.created_at,
   }));
@@ -122,7 +122,9 @@ export async function organize(
           : data.embedding;
   }
   vec ??= await ask("embed", content.slice(0, 5000));
-  const scores = await nearest(vec, skip);
+  const scores = await nearest(vec, skip).catch(
+    () => new Map<string, number>(),
+  );
   const candidates = pool.filter((t) => !t.merged_into && t.id !== skip);
   const related = candidates
     .filter((t) => (scores.get(String(t.id)) ?? 0) >= 0.67)
@@ -130,9 +132,8 @@ export async function organize(
     .slice(0, 6);
   const result = await ask(manual ? "connect" : "organize", {
     content: content.slice(0, 5000),
-    categories: categories.slice(0, 100).map((c) => c.name),
     sources: sources(related),
-    ...(manual ? {} : groupContext(candidates, registry)),
+    ...(manual ? {} : groupContext(candidates, registry, categories)),
   });
   const tag = typeof result?.tag === "string" ? normalizeTag(result.tag) : "";
   const roots: NonNullable<Thought["roots"]> = [];
@@ -164,7 +165,7 @@ export async function organize(
             : null,
         );
   return {
-    group_title: image ? "" : decision(result, candidates),
+    group_title: image ? "" : decision(result, candidates, registry),
     tag,
     vec,
     roots,
@@ -203,22 +204,52 @@ export async function search(query: string, pool: Thought[]) {
   return { matches, answer };
 }
 
-function groupContext(pool: Thought[], registry: CategoryGroup[]) {
-  const groups = new Map<string, string>();
-  for (const t of [...pool].sort(
-    (a, b) => Number(!!b.group_manual) - Number(!!a.group_manual),
-  )) {
-    if (t.group_title && !groups.has(t.group_title))
-      groups.set(t.group_title, t.content.slice(0, 60));
-    if (groups.size >= 25) break;
+function groupContext(
+  pool: Thought[],
+  registry: CategoryGroup[],
+  categories: GardenCategory[] = [],
+) {
+  const groups = new Map(
+    registry.map((g) => [
+      g.title,
+      { aliases: g.aliases.slice(-3), examples: [] as string[] },
+    ]),
+  );
+  for (const manual of [true, false]) {
+    for (const t of pool) {
+      if (!t.group_title || !!t.group_manual !== manual) continue;
+      const group = groups.get(t.group_title) ?? {
+        aliases: [],
+        examples: [] as string[],
+      };
+      if (group.examples.length < 2)
+        group.examples.push(words(t).slice(0, 120));
+      groups.set(t.group_title, group);
+    }
   }
+  const descriptions = new Map(
+    categories.map((c) => [c.name.toLowerCase(), c.description]),
+  );
+  const limit = Math.min(120, Math.floor(9000 / Math.max(groups.size, 1)));
   return {
-    existing: registry.slice(0, 65).map((g) => [g.title, g.aliases.slice(-3)]),
+    existing: [...groups].map(([title, g]) => [
+      title,
+      g.aliases,
+      g.examples.map((e) => e.slice(0, limit)),
+      (
+        descriptions.get(title.toLowerCase()) ??
+        descriptions.get(normalizeTag(title))
+      )?.slice(0, limit),
+    ]),
+    // Legacy tags are supporting context, not the visible category registry.
+    tags: categories
+      .filter((c) => c.description)
+      .map((c) => [c.name, c.description?.slice(0, 80)]),
     corrections: pool
       .filter((t) => t.group_manual && t.group_title)
       .slice(0, 12)
       .map((t) => [t.content.slice(0, 120), t.group_title]),
-    groups: [...groups],
+
     recent: pool.slice(0, 5).map((t) => t.content.slice(0, 120)),
   };
 }
@@ -227,13 +258,14 @@ function groupContext(pool: Thought[], registry: CategoryGroup[]) {
 function decision(
   value: { group?: unknown; confidence?: unknown } | null,
   pool: Thought[],
+  registry: CategoryGroup[],
 ) {
   if (!value || value.group === undefined) return null;
   if (
     typeof value.group !== "string" ||
-    typeof value.confidence !== "number" ||
-    value.confidence < 0.85 ||
-    value.confidence > 1
+    (typeof value.confidence !== "string" &&
+      typeof value.confidence !== "number") ||
+    !(Number(value.confidence) >= 0.65 && Number(value.confidence) <= 1)
   )
     return "";
   const title = value.group.trim().replace(/\s+/g, " ");
@@ -241,14 +273,20 @@ function decision(
     !title ||
     title.length > 80 ||
     title === "-" ||
-    /^(needs organization|general|miscellaneous|uncategorized|other)$/i.test(
+    /^(needs organi[sz](ation|ing)|general|miscellaneous|uncategorized|other)$/i.test(
       title,
     )
   )
     return "";
   return (
+    registry.find((g) =>
+      [g.title, ...g.aliases].some(
+        (name) => name.toLowerCase() === title.toLowerCase(),
+      ),
+    )?.title ??
     pool.find((t) => t.group_title?.toLowerCase() === title.toLowerCase())
-      ?.group_title ?? title
+      ?.group_title ??
+    title
   );
 }
 
@@ -256,21 +294,22 @@ export async function classifyBatch(
   batch: Thought[],
   pool: Thought[],
   registry: CategoryGroup[],
+  categories: GardenCategory[] = [],
 ) {
   const result = await ask("group", {
-    ...groupContext(pool, registry),
+    ...groupContext(pool, registry, categories),
     entries: batch.map((t, number) => ({
       number,
       previous: t.previous_group,
-      content: t.content.slice(0, 1000),
+      content: words(t).slice(0, 5000),
     })),
   });
   if (!Array.isArray(result?.entries)) return [];
   return batch.flatMap((t, number) => {
     const rows = result.entries.filter(
-      (r: { number: number }) => r?.number === number,
+      (r: { number: number }) => String(r?.number) === String(number),
     );
-    const title = rows.length === 1 ? decision(rows[0], pool) : null;
+    const title = rows.length === 1 ? decision(rows[0], pool, registry) : null;
     return title === null ? [] : [{ t, title }];
   });
 }

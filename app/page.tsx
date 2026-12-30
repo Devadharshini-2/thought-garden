@@ -58,6 +58,7 @@ function Garden({ user }: { user: User }) {
     setRootConnections,
     modalConnections,
     isCheckingModalLinks,
+    retryGrouping,
     registry,
     manage,
     undoMerge,
@@ -79,7 +80,7 @@ function Garden({ user }: { user: User }) {
     togglePin,
     toggleFavourite,
     deleteThought,
-    openEditModal,
+    openEditModal: editThought,
     handleCheckModalConnections,
     handleUpdateThought,
     handleVoiceInput,
@@ -142,6 +143,26 @@ function Garden({ user }: { user: User }) {
   const titles = [
     ...new Set([...registry.map((g) => g.title), ...occupied]),
   ].sort((a, b) => a.localeCompare(b));
+  function openEditModal(t: Thought) {
+    try {
+      const key = "garden-visits:" + user.id;
+      const visits = JSON.parse(localStorage.getItem(key) || "{}");
+      visits[t.id] = Date.now();
+      localStorage.setItem(
+        key,
+        JSON.stringify(
+          Object.fromEntries(
+            Object.entries(visits).filter(
+              ([, at]) => Number(at) > Date.now() - 30 * 86400000,
+            ),
+          ),
+        ),
+      );
+    } catch {
+      /* Device storage may be disabled. */
+    }
+    editThought(t);
+  }
   const categoryMenu = (
     <CategoryMenu
       key={activeTab}
@@ -433,6 +454,7 @@ function Garden({ user }: { user: User }) {
                         ])}
                         entries={entries}
                         titles={titles}
+                        retry={retryGrouping}
                         pool={textPool}
                         searching={!!searchQuery.trim()}
                         move={moveEntry}

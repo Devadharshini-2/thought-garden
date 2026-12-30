@@ -46,17 +46,96 @@ export function duplicate(
     )
   );
 }
-export function forgotten(pool: Thought[], recent: string[], now = Date.now()) {
-  const ranked = pool
-    .map((t) => ({ t, days: (now - Date.parse(t.created_at)) / 86400000 }))
-    .filter(({ t, days }) => days >= 14 && !recent.includes(String(t.id)))
-    .map(({ t, days }) => ({
-      t,
-      score:
-        Math.random() +
-        Math.min(days / 365, 1) +
-        (t.is_favourite ? 0.3 : 0) +
-        (pool.slice(0, 4).some((n) => n.collection === t.collection) ? 0.2 : 0),
-    }));
-  return ranked.sort((a, b) => b.score - a.score)[0]?.t;
+
+export const DAY = 86400000;
+export function due(at = 0, now = Date.now()) {
+  return now - at >= DAY;
+}
+export type History = { id: string; at: number }[];
+export function forgotten(
+  pool: Thought[],
+  recent: string[],
+  now = Date.now(),
+  visits: Record<string, number> = {},
+) {
+  const score = (t: Thought) =>
+    (now - Date.parse(t.created_at) >= 7 * DAY ? 4 : 0) +
+    Math.min(
+      1,
+      (now - (visits[t.id] || Date.parse(t.created_at))) / (30 * DAY),
+    ) +
+    (t.is_favourite ? 0.35 : 0) -
+    (visits[t.id] > now - 7 * DAY ? 1 : 0);
+  return pool
+    .filter((t) => !recent.includes(t.id) && !t.image_url)
+    .sort((a, b) => score(b) - score(a))[0];
+}
+export function nextSeed(
+  pool: Thought[],
+  history: History,
+  visits: Record<string, number>,
+  now = Date.now(),
+) {
+  const recent = history.filter((h) => now - h.at < 30 * DAY);
+  const seed =
+    forgotten(
+      pool,
+      recent.map((h) => h.id),
+      now,
+      visits,
+    ) ??
+    [...recent]
+      .reverse()
+      .map((h) => pool.find((t) => t.id === h.id))
+      .find(Boolean);
+  return seed
+    ? [{ id: seed.id, at: now }, ...recent.filter((h) => h.id !== seed.id)]
+    : [];
+}
+export function combination(ids: string[]) {
+  return [...ids].sort().join(",");
+}
+export function crossoverSources(pool: Thought[], previous: string[][]) {
+  const distinct = [
+    ...new Map(
+      pool
+        .filter((t) => t.content.trim())
+        .map((t) => [t.content.trim().toLowerCase(), t]),
+    ).values(),
+  ];
+  if (distinct.length < 2) return [];
+  const category = (t: Thought) => t.group_title || t.collection;
+  const max = Math.min(5, distinct.length);
+  const preferred = Math.min(
+    max,
+    Math.max(2, new Set(distinct.map(category)).size),
+  );
+  const seen = new Set(previous.map(combination));
+  let best: Thought[] = [];
+  for (let i = 0; i < 12; i++) {
+    const used = new Set(previous[0]);
+    const picked: Thought[] = [];
+    const size = i < 4 ? preferred : 2 + ((i - 4) % (max - 1));
+    const candidates = distinct
+      .map((t, index) => ({
+        t,
+        score:
+          Math.random() + (used.has(t.id) ? 0 : 0.8) + (index < 3 ? 0.35 : 0),
+      }))
+      .sort((a, b) => b.score - a.score);
+    const groups = new Set();
+    while (picked.length < size) {
+      const index = candidates.findIndex(({ t }) => !groups.has(category(t)));
+      const [{ t }] = candidates.splice(Math.max(0, index), 1);
+      groups.add(category(t));
+      picked.push(t);
+    }
+    if (!seen.has(combination(picked.map((t) => t.id)))) return picked;
+    if (
+      !best.length ||
+      combination(picked.map((t) => t.id)) !== combination(previous[0])
+    )
+      best = picked;
+  }
+  return best;
 }

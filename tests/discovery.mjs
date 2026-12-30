@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { duplicate, forgotten, localMatches } from "../services/discovery.ts";
+import {
+  duplicate,
+  forgotten,
+  localMatches,
+  due,
+  DAY,
+  nextSeed,
+  crossoverSources,
+  combination,
+} from "../services/discovery.ts";
 const a = {
   id: "a",
   content: "Consistency matters more than motivation.",
@@ -35,7 +44,43 @@ test("OCR and calendar boundary", () => {
     [a],
   );
 });
-test("recently shown and young notes excluded", () => {
+test("recently shown and raw photos excluded", () => {
   assert.equal(forgotten([a, b], ["a"], Date.parse("2026-01-15")), undefined);
   assert.equal(forgotten([a, b], [], Date.parse("2026-01-15")), a);
+});
+
+test("rolling interval and seed rotation", () => {
+  const now = Date.parse("2026-01-15");
+  assert.equal(due(now, now + DAY - 1), false);
+  assert.equal(due(now, now + DAY), true);
+  const young = {
+    ...a,
+    id: "young",
+    created_at: "2026-01-13",
+    is_favourite: true,
+  };
+  const pool = [a, young];
+  const first = nextSeed(pool, [], {}, now);
+  assert.equal(first[0].id, "a");
+  const second = nextSeed(pool, first, {}, now + DAY);
+  assert.equal(second[0].id, "young");
+  assert.equal(nextSeed(pool, second, {}, now + 2 * DAY)[0].id, "a");
+  assert.equal(nextSeed(pool, first, {}, now + 30 * DAY).length, 1);
+  assert.deepEqual(nextSeed([], [], {}, now), []);
+  assert.equal(nextSeed([young], [], {}, now)[0].id, "young");
+});
+test("diverse sets, capped at five, avoid recent combinations", () => {
+  const pool = Array.from({ length: 6 }, (_, i) => ({
+    ...a,
+    id: String(i),
+    content: String(i),
+    group_title: String(i),
+  }));
+  for (const n of [2, 3, 4, 5, 6])
+    assert.equal(crossoverSources(pool.slice(0, n), []).length, Math.min(5, n));
+  const ids = ["0", "1", "2"];
+  assert.notEqual(
+    combination(crossoverSources(pool.slice(0, 3), [ids]).map((t) => t.id)),
+    combination(ids),
+  );
 });

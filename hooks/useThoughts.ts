@@ -1,7 +1,7 @@
 "use client";
 
 import { useVoice } from "./useVoice";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   extract,
   upload,
@@ -79,6 +79,73 @@ export function useThoughts({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const grouping = useRef(new Set<string>());
+  const regroup = useCallback(
+    async function regroup(
+      batch: Thought[],
+      pool: Thought[],
+      groups: CategoryGroup[],
+      categories: GardenCategory[],
+      cancelled: () => boolean,
+    ) {
+      const entries = batch.filter((t) => !grouping.current.has(t.id));
+      if (!entries.length) return 0;
+      entries.forEach((t) => grouping.current.add(t.id));
+      let count = 0;
+      try {
+        const decisions = await classifyBatch(
+          entries,
+          pool.filter((t) => !t.image_url && !t.merged_into),
+          groups,
+          categories,
+        );
+        for (const { t, title } of decisions) {
+          if (cancelled()) break;
+          const fields = await assignGroup(t, title, false);
+          if (!fields) continue;
+          if (fields.group_title) count++;
+          setThoughts((prev) =>
+            prev.map((n) =>
+              n.id === t.id &&
+              n.revision === t.revision &&
+              !n.group_manual &&
+              !n.group_title
+                ? { ...n, ...fields }
+                : n,
+            ),
+          );
+        }
+        return count;
+      } finally {
+        entries.forEach((t) => grouping.current.delete(t.id));
+      }
+    },
+    [setThoughts],
+  );
+  function retryGrouping(batch: Thought[]) {
+    return perform(async () => {
+      const count = await regroup(
+        batch
+          .filter(
+            (t) =>
+              !t.group_title &&
+              !t.group_manual &&
+              !t.image_url &&
+              !t.merged_into,
+          )
+          .slice(0, 5),
+        thoughts,
+        registry,
+        allCategories,
+        () => false,
+      );
+      setRoutingNotice(
+        count
+          ? "Organized " + count + " thoughts"
+          : "No confident matches or AI unavailable. Try again later.",
+      );
+    });
+  }
   useEffect(() => {
     let cancelled = false;
     const loadGarden = async () => {
@@ -94,39 +161,23 @@ export function useThoughts({
       setSavedCategories(catsData);
       setSavedCollections(colsData);
       setIsLoading(false);
-      // Resume only unclassified rows. CAS protects concurrent edits and manual moves.
-      async function migrate() {
-        const pool = thoughtsData
-          .filter((t) => !t.merged_into && !t.image_url)
-          .map((t) => ({ ...t }));
-        const pending = pool
-          .filter((t) => t.group_title === null && !t.group_manual)
-          .reverse();
-        while (!cancelled && pending.length) {
-          const batch = pending.splice(0, 10);
-          const decisions = await classifyBatch(batch, pool, groups);
-          if (!decisions.length) break;
-          for (const { t, title } of decisions) {
-            if (cancelled) return;
-            const fields = await assignGroup(t, title, false);
-            if (!fields) continue;
-            Object.assign(t, fields);
-            setThoughts((prev) =>
-              prev.map((n) =>
-                n.id === t.id && n.revision === t.revision && !n.group_manual
-                  ? { ...n, ...fields }
-                  : n,
-              ),
-            );
-          }
-        }
-      }
-      void migrate().catch(() =>
-        console.warn("Grouping paused; will resume on reload."),
+      const pending = thoughtsData.filter(
+        (t) =>
+          !t.image_url &&
+          !t.merged_into &&
+          !t.group_manual &&
+          t.group_title === null,
       );
-      for (const t of thoughtsData.filter(
-        (t) => !t.indexed && !t.merged_into,
-      )) {
+      void regroup(
+        pending.slice(0, 5),
+        thoughtsData,
+        groups,
+        catsData,
+        () => cancelled,
+      ).catch(() => console.warn("Grouping paused"));
+      for (const t of thoughtsData
+        .filter((t) => !t.indexed && !t.merged_into)
+        .slice(0, 8)) {
         if (cancelled || !(await indexNote(t))) break;
       }
     };
@@ -138,7 +189,7 @@ export function useThoughts({
     return () => {
       cancelled = true;
     };
-  }, [version, setThoughts, setSavedCategories, setSavedCollections]);
+  }, [version, regroup, setThoughts, setSavedCategories, setSavedCollections]);
 
   const busy = useRef(false);
   async function perform(action: () => Promise<void>) {
@@ -554,6 +605,7 @@ export function useThoughts({
   }
 
   return {
+    retryGrouping,
     moveEntry,
     registry,
     manage,
