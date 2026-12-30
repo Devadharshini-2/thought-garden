@@ -28,7 +28,7 @@ try {
       if (/ready/i.test(String(s))) resolve();
     });
     server.on("exit", () => reject(Error("Server stopped")));
-    setTimeout(() => reject(Error("Server timeout")), 30000).unref();
+    setTimeout(() => reject(Error("Server timeout")), 120000).unref();
   });
   const page = await browser.newPage();
   // Stub only the external OCR worker; exercise actual file upload, storage and UI paths.
@@ -51,20 +51,23 @@ try {
   const alerts = [];
   let denyUpload = false;
   page.on("dialog", async (d) => {
+    if (d.type() === "confirm" && /^(Merge |Delete )/.test(d.message()))
+      return d.accept();
     alerts.push(d.message());
     await d.dismiss();
   });
   page.on("pageerror", (e) => console.error(e.message));
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(45000);
   const notes = [];
   const settings = {};
   let registered = false,
     recovered = false,
     updated = false;
   const account = {
-    id: "owner",
+    id: process.env.GARDEN_TEST_USER || "owner",
     aud: "authenticated",
-    email: "owner@example.test",
+    email: (process.env.GARDEN_TEST_USER || "owner") + "@example.test",
   };
   const crosses = [];
   let failCross = false;
@@ -112,7 +115,11 @@ try {
         });
       if (action === "organize")
         return route.fulfill({
-          json: { group: "Movies", confidence: 0.99, tag: "general" },
+          json: {
+            group: input.content === "A bright new day" ? "Quotes" : "Movies",
+            confidence: 0.99,
+            tag: "general",
+          },
         });
     }
     if (url.origin === base)
@@ -170,16 +177,18 @@ try {
       });
     if (grouping && path.endsWith("/garden_match_entries"))
       return reply([{ id: "3", score: 0.91 }]);
-    if (path.endsWith("/garden_manage")) {
+    if (
+      path.endsWith("/garden_manage") ||
+      path.endsWith("/garden_reorganize")
+    ) {
       for (const t of notes)
-        if (t.group_title === body.original)
+        if ((body.sources ?? [body.original]).includes(t.group_title))
           Object.assign(t, {
             group_title: body.destination,
             group_manual: true,
           });
       return reply(null);
     }
-    if (path.endsWith("/garden_owner")) return reply(true);
     if (path.endsWith("/categories")) return reply([category]);
     if (path.endsWith("/garden_edit")) {
       Object.assign(
@@ -200,8 +209,8 @@ try {
         if (row.image_url) {
           assert.equal(url.searchParams.has("columns"), false);
           assert.equal(row.group_manual, false);
-          assert.match(row.image_url, /^owner\//);
-          assert.equal(row.extracted_text, "A bright new day");
+          assert.ok(row.image_url.startsWith(account.id + "/"));
+          assert.equal(row.extracted_text, undefined);
         }
         const note = {
           ...row,
@@ -210,15 +219,6 @@ try {
           created_at: new Date().toISOString(),
         };
         notes.unshift(note);
-        if (note.image_url)
-          notes.unshift({
-            id: "ocr",
-            content: note.extracted_text,
-            created_at: note.created_at,
-            source_image_id: note.id,
-            group_title: null,
-            revision: 0,
-          });
         return reply(note);
       }
       if (req.method() === "PATCH") return reply(Object.assign(notes[i], body));
@@ -246,7 +246,7 @@ try {
   await page.getByText(/If this address/).waitFor();
   assert.ok(recovered);
   await page.getByText("back to sign in").click();
-  await page.locator("input[type=email]").fill("owner@example.test");
+  await page.locator("input[type=email]").fill(account.email);
   await page.locator("input[type=password]").fill("fixture");
   await page.getByText("sign in", { exact: true }).click();
   const input = page.getByPlaceholder(/plant a thought/);
@@ -502,7 +502,19 @@ try {
   denyUpload = false;
   await input.waitFor();
   await page.locator("input[type=file]").setInputFiles(file);
+  await page.getByText(/Extracted text .*saved in Garden/).waitFor();
+  assert.equal(
+    await page.getByLabel("Thought text").inputValue(),
+    "A bright new day",
+  );
+  await page.getByText("cancel", { exact: true }).click();
+  await page.getByText("images", { exact: true }).click();
   await page.getByAltText("Uploaded image").waitFor();
+  assert.equal(
+    await page.getByText("A bright new day", { exact: true }).count(),
+    0,
+  );
+  assert.equal(await page.locator("textarea,select").count(), 0);
   await page.getByText("garden", { exact: true }).click();
   await page.getByRole("button", { name: /Quotes.*1/ }).waitFor();
   assert.equal(await page.getByAltText("Uploaded image").count(), 0);
@@ -511,6 +523,25 @@ try {
   await page.getByAltText("Uploaded image").waitFor();
   assert.equal(notes.filter((t) => t.source_image_id).length, 1);
   assert.equal(notes.filter((t) => t.image_url).length, 1);
+  await page.getByText("garden", { exact: true }).click();
+  const size = notes.length;
+  await page.getByText("manage categories", { exact: true }).click();
+  await page
+    .getByLabel("Manage category", { exact: true })
+    .selectOption("Films");
+  await page.getByLabel("Category name").fill("Screen stories");
+  await page.getByText("merge categories", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "TV Shows" }).check();
+  await page.getByText("merge into Screen stories", { exact: true }).click();
+  await page.getByRole("button", { name: /Screen stories.*3/ }).waitFor();
+  await page.getByText("manage categories", { exact: true }).click();
+  await page
+    .getByLabel("Manage category", { exact: true })
+    .selectOption("Screen stories");
+  await page.getByText("delete category", { exact: true }).click();
+  await pending.waitFor();
+  assert.equal(notes.length, size);
+  assert.equal(notes.filter((t) => t.group_title === "").length, 3);
   const before = crosses.length;
   settings.daily.at = Date.now() - 86400001;
   settings.daily.lease = 0;

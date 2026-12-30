@@ -6,11 +6,10 @@ interface Props {
   select: (title: string) => void;
   manage: (
     operation: string,
-    original: string,
+    original: string[],
     destination: string,
   ) => Promise<boolean>;
   busy: boolean;
-  occupied: Set<string>;
   capture: boolean;
 }
 
@@ -20,9 +19,9 @@ export function CategoryMenu({
   select,
   manage,
   busy,
-  occupied,
   capture,
 }: Props) {
+  const [extra, setExtra] = useState<string[]>([]);
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
   const [name, setName] = useState("");
@@ -32,12 +31,35 @@ export function CategoryMenu({
     clean.toLowerCase() !== "needs organization" &&
     !titles.some((t) => t.toLowerCase() === clean.toLowerCase());
   async function apply(operation: string) {
-    const destination = operation === "merge" ? target : clean;
-    const ok = await manage(operation, source, destination);
+    const destination =
+      operation === "delete"
+        ? target
+        : operation === "merge"
+          ? target || clean
+          : clean;
+    const sources = operation === "merge" ? [source, ...extra] : [source];
+    if (
+      operation === "delete" &&
+      !confirm(
+        "Delete " +
+          source +
+          "? Keep all thoughts in " +
+          (target || "Needs organization") +
+          ".",
+      )
+    )
+      return;
+    if (
+      operation === "merge" &&
+      !confirm("Merge " + sources.join(", ") + " into " + destination + "?")
+    )
+      return;
+    const ok = await manage(operation, sources, destination);
     if (ok === false) return;
     if (operation === "create" && capture) select(destination);
-    else if (source && selected === source && operation !== "create")
-      select(operation === "delete" ? "" : destination);
+    else if (source && sources.includes(selected) && operation !== "create")
+      select(destination);
+    setExtra([]);
     setName("");
     setSource("");
     setTarget("");
@@ -51,7 +73,7 @@ export function CategoryMenu({
       </summary>
       <fieldset
         disabled={busy}
-        className="mt-2 flex flex-wrap items-center gap-2 [&_select]:max-w-full [&_select]:min-w-0 [&_select]:border [&_select]:rounded-lg [&_select]:p-1 [&_button]:underline [&_button]:cursor-pointer [&_button:disabled]:hidden"
+        className="min-w-0 [&_button]:min-h-10 [&_select]:min-h-10 mt-2 flex flex-wrap items-center gap-2 [&_select]:max-w-full [&_select]:min-w-0 [&_select]:border [&_select]:rounded-lg [&_select]:p-1 [&_button]:underline [&_button]:cursor-pointer [&_button:disabled]:hidden"
       >
         {capture && (
           <label className="w-full">
@@ -79,13 +101,14 @@ export function CategoryMenu({
         <button disabled={!valid} onClick={() => apply("create")}>
           create category
         </button>
-        {!!titles.length && (
+        {!capture && !!titles.length && (
           <div className="w-full flex flex-wrap items-center gap-2">
             <select
               aria-label="Manage category"
               value={source}
               onChange={(e) => {
                 setSource(e.target.value);
+                setExtra([]);
                 setTarget("");
               }}
             >
@@ -99,34 +122,64 @@ export function CategoryMenu({
                 <button disabled={!valid} onClick={() => apply("rename")}>
                   rename to {clean}
                 </button>
-                {!occupied.has(source) && (
+                <select
+                  aria-label="Merge destination"
+                  value={target}
+                  onChange={(e) => {
+                    setTarget(e.target.value);
+                    setExtra(extra.filter((t) => t !== e.target.value));
+                  }}
+                >
+                  <option value="">move to Needs organization</option>
+                  {titles
+                    .filter((t) => t !== source)
+                    .map((t) => (
+                      <option key={t}>{t}</option>
+                    ))}
+                </select>
+                {!extra.length && (
                   <button onClick={() => apply("delete")}>
-                    delete empty category
+                    delete category
                   </button>
                 )}
                 {titles.length > 1 && (
-                  <select
-                    aria-label="Merge destination"
-                    value={target}
-                    onChange={(e) => setTarget(e.target.value)}
-                  >
-                    <option value="">merge into…</option>
-                    {titles
-                      .filter((t) => t !== source)
-                      .map((t) => (
-                        <option key={t}>{t}</option>
-                      ))}
-                  </select>
-                )}
-                {target && (
-                  <button
-                    onClick={() => {
-                      if (confirm("Merge " + source + " into " + target + "?"))
-                        void apply("merge");
-                    }}
-                  >
-                    merge categories
-                  </button>
+                  <details className="w-full">
+                    <summary className="cursor-pointer py-2">
+                      merge categories
+                    </summary>
+                    <div className="max-h-40 overflow-auto">
+                      {titles
+                        .filter((t) => t !== source && t !== target)
+                        .map((t) => (
+                          <label key={t} className="flex gap-2 py-2">
+                            <input
+                              type="checkbox"
+                              checked={extra.includes(t)}
+                              onChange={() =>
+                                setExtra(
+                                  extra.includes(t)
+                                    ? extra.filter((x) => x !== t)
+                                    : [...extra, t],
+                                )
+                              }
+                            />
+                            {t}
+                          </label>
+                        ))}
+                    </div>
+                    <button
+                      disabled={!target && !(valid && extra.length)}
+                      onClick={() => apply("merge")}
+                    >
+                      merge into {target || clean}
+                    </button>
+                    {!target && (
+                      <p>
+                        Choose a destination above or enter a new name and
+                        select another category.
+                      </p>
+                    )}
+                  </details>
                 )}
               </>
             )}

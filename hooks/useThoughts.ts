@@ -3,21 +3,19 @@
 import { useVoice } from "./useVoice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  extract,
-  upload,
+  readOriginal,
   removeImage,
   ImageSaveError,
   imageFailure,
 } from "../services/images";
 import {
-  ensureTranscript,
   fetchGroups,
   manageGroup,
-  transcribe,
   assignGroup,
   deleteThoughtRecord,
   fetchGardenData,
   insertThoughtRecord,
+  storeOriginal,
   saveEdit,
   patchThought,
 } from "../services/thoughtService";
@@ -176,7 +174,7 @@ export function useThoughts({
         () => cancelled,
       ).catch(() => console.warn("Grouping paused"));
       for (const t of thoughtsData
-        .filter((t) => !t.indexed && !t.merged_into)
+        .filter((t) => !t.image_url && !t.indexed && !t.merged_into)
         .slice(0, 8)) {
         if (cancelled || !(await indexNote(t))) break;
       }
@@ -215,13 +213,16 @@ export function useThoughts({
     }
   }
 
-  async function plant(content: string, categoryName = manualCategory) {
+  async function plant(
+    content: string,
+    categoryName = manualCategory,
+    sourceImageId?: string,
+  ) {
     const info = await organize(
       content,
       thoughts,
       allCategories,
       "",
-      false,
       registry,
       !!categoryName,
     ).catch(() => ({
@@ -233,6 +234,7 @@ export function useThoughts({
     }));
     const { data, errorMessage } = await insertThoughtRecord({
       content,
+      source_image_id: sourceImageId,
       group_title: categoryName || info.group_title,
       group_manual: !!categoryName,
       categoryName: info.tag || "general",
@@ -252,6 +254,7 @@ export function useThoughts({
           : "Saved · choose a category in Needs organization",
     );
     setTimeout(() => setRoutingNotice(null), 4500);
+    return data;
   }
 
   function resolveRoots(note: Thought): RootConnection[] {
@@ -282,6 +285,7 @@ export function useThoughts({
         thoughts,
         allCategories,
         editingThought.id,
+        registry,
         true,
       );
       const links = resolveRoots({ ...editingThought, roots: info.roots });
@@ -301,6 +305,31 @@ export function useThoughts({
     } finally {
       setIsCheckingModalLinks(false);
     }
+  }
+  async function recognize(image: Thought, file: Blob, category: string) {
+    try {
+      const { extract } = await import("../services/ocr");
+      const text = await extract(file);
+      if (!text) {
+        alert("Image saved. No readable text found. Retry from Images.");
+        return;
+      }
+      const note = await plant(text, category, String(image.id));
+      setActiveTab("garden.");
+      if (!note.merged_into) openEditModal(note);
+    } catch {
+      alert("Image saved. Could not finish the text note. Retry from Images.");
+    }
+  }
+  function retryImage(image: Thought) {
+    return perform(async () => {
+      setIsExtracting(true);
+      try {
+        await recognize(image, await readOriginal(image.image_path!), "");
+      } finally {
+        setIsExtracting(false);
+      }
+    });
   }
   function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -323,65 +352,11 @@ export function useThoughts({
         const existing = thoughts.find(
           (t) => t.image_fingerprint === fingerprint,
         );
-        if (
-          existing &&
-          thoughts.some((t) => String(existing.id) === t.source_image_id)
-        ) {
-          setActiveTab("images.");
-          return;
-        }
-        let ocrFailed = false;
-        const text = await extract(file).catch(() => {
-          ocrFailed = true;
-          return "";
-        });
-        if (
-          !text &&
-          !confirm(
-            (ocrFailed
-              ? "Text recognition was unavailable. "
-              : "No readable text. ") +
-              "Save the original image and add text in the editor?",
-          )
-        )
-          return;
-        let imageId = existing?.id;
-        if (!existing) {
-          const path = await upload(file);
-          try {
-            const { data, errorMessage } = await insertThoughtRecord({
-              content: text || "Image without readable text",
-              image_url: path,
-              image_fingerprint: fingerprint,
-              ocr_category: manualCategory || undefined,
-              extracted_text: text,
-              categoryName: "general",
-              roots: [],
-              merged_into: null,
-            });
-            if (!data)
-              throw imageFailure("Could not save the image record", {
-                message: errorMessage,
-              });
-            imageId = data.id;
-          } catch (error) {
-            await removeImage(path).catch(() => {});
-            throw error;
-          }
-        }
-        if (text && imageId != null) {
-          try {
-            await ensureTranscript(imageId, text, manualCategory);
-          } catch (error) {
-            alert(
-              imageFailure("Image saved. Could not finish the text note", error)
-                .message + " Open the image to retry.",
-            );
-          }
-        }
-        setIsLoading(true);
-        refresh((n) => n + 1);
+        const image = existing ?? (await storeOriginal(file, fingerprint));
+        if (!existing) setThoughts((prev) => [image, ...prev]);
         setActiveTab("images.");
+        if (!thoughts.some((t) => t.source_image_id === String(image.id)))
+          await recognize(image, file, manualCategory);
       } catch (error) {
         throw error instanceof ImageSaveError
           ? error
@@ -391,7 +366,7 @@ export function useThoughts({
       }
     });
   }
-  function manage(operation: string, original: string, destination: string) {
+  function manage(operation: string, original: string[], destination: string) {
     return perform(async () => {
       await manageGroup(operation, original, destination);
       setIsLoading(true);
@@ -402,13 +377,7 @@ export function useThoughts({
     return perform(async () => {
       const fields = await assignGroup(t, title, true);
       if (!fields) throw Error("Stale entry");
-      const old = t.group_title;
-      if (old)
-        setRegistry((prev) =>
-          prev.some((g) => g.title === old)
-            ? prev
-            : [...prev, { title: old, aliases: [] }],
-        );
+      rememberCategory(t.group_title);
       setThoughts((prev) =>
         prev.map((n) => (n.id === t.id ? { ...n, ...fields } : n)),
       );
@@ -443,44 +412,29 @@ export function useThoughts({
       });
   }
 
-  function handleSaveAsSeparateTextNote() {
-    return perform(async () => {
-      if (!editContent.trim()) return;
-      if (!editingThought?.image_url) return;
-      const linked = thoughts.find(
-        (t) => t.source_image_id === String(editingThought.id),
+  function rememberCategory(title: Thought["group_title"]) {
+    if (title)
+      setRegistry((groups) =>
+        groups.some((g) => g.title === title)
+          ? groups
+          : [...groups, { title, aliases: [] }],
       );
-      if (linked && !linked.merged_into) {
-        openEditModal(linked);
-        return;
-      }
-      await transcribe(editingThought.id, editContent.trim());
-      setIsLoading(true);
-      refresh((n) => n + 1);
-      setEditingThought(null);
-      setActiveTab("garden.");
-    });
   }
-
-  function togglePin(t: Thought) {
+  function toggleFlag(t: Thought, field: "is_pinned" | "is_favourite") {
     return perform(async () => {
-      const change = { is_pinned: !t.is_pinned };
+      const change = { [field]: !t[field] };
       await patchThought(t.id, change);
       setThoughts((prev) =>
         prev.map((n) => (n.id === t.id ? { ...n, ...change } : n)),
       );
     });
   }
-
-  function toggleFavourite(e: React.MouseEvent, thought: Thought) {
+  function togglePin(t: Thought) {
+    return toggleFlag(t, "is_pinned");
+  }
+  function toggleFavourite(e: React.MouseEvent, t: Thought) {
     e.stopPropagation();
-    return perform(async () => {
-      const change = { is_favourite: !thought.is_favourite };
-      await patchThought(thought.id, change);
-      setThoughts((prev) =>
-        prev.map((t) => (t.id === thought.id ? { ...t, ...change } : t)),
-      );
-    });
+    return toggleFlag(t, "is_favourite");
   }
 
   function deleteThought(e: React.MouseEvent, id: string) {
@@ -488,12 +442,7 @@ export function useThoughts({
     return perform(async () => {
       const title = thoughts.find((t) => t.id === id)?.group_title;
       await deleteThoughtRecord(id);
-      if (title)
-        setRegistry((prev) =>
-          prev.some((g) => g.title === title)
-            ? prev
-            : [...prev, { title, aliases: [] }],
-        );
+      rememberCategory(title);
       setThoughts((prev) =>
         prev
           .filter((t) => t.id !== id)
@@ -546,7 +495,6 @@ export function useThoughts({
             thoughts,
             allCategories,
             editingThought.id,
-            !!editingThought.image_url,
             registry,
             !!editingThought.group_manual,
           )
@@ -635,7 +583,7 @@ export function useThoughts({
     handleSaveThought,
     handleImageUpload,
 
-    handleSaveAsSeparateTextNote,
+    retryImage,
     togglePin,
     toggleFavourite,
     deleteThought,

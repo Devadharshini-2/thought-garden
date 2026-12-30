@@ -6,6 +6,7 @@ import { GardenBackground } from "../components/GardenBackground";
 import { Navigation } from "../components/Navigation";
 import { ThoughtCapture } from "../components/ThoughtCapture";
 import { CategoryMenu } from "../components/CategoryMenu";
+import { ImageGallery } from "../components/ImageGallery";
 import { NoteCard, groupNotes } from "../components/NoteCard";
 import { ThoughtEditor } from "../components/ThoughtEditor";
 import { useCategories } from "../hooks/useCategories";
@@ -76,7 +77,7 @@ function Garden({ user }: { user: User }) {
     handleSaveThought,
     handleImageUpload,
 
-    handleSaveAsSeparateTextNote,
+    retryImage,
     togglePin,
     toggleFavourite,
     deleteThought,
@@ -171,16 +172,19 @@ function Garden({ user }: { user: User }) {
       select={setManualCategory}
       manage={manage}
       busy={isSaving || isLoading}
-      occupied={occupied}
       capture={activeTab === "home."}
     />
   );
-  const notes = groupNotes(
-    searchQuery.trim()
-      ? filteredThoughts
-      : [...filteredThoughts].sort(
-          (a, b) => Number(!!b.is_pinned) - Number(!!a.is_pinned),
-        ),
+  const notes = useMemo(
+    () =>
+      groupNotes(
+        searchQuery.trim()
+          ? filteredThoughts
+          : [...filteredThoughts].sort(
+              (a, b) => Number(!!b.is_pinned) - Number(!!a.is_pinned),
+            ),
+      ),
+    [filteredThoughts, searchQuery],
   );
   const visibleThoughts =
     activeTab === "home." && !searchQuery.trim() ? notes.slice(0, 4) : notes;
@@ -209,7 +213,9 @@ function Garden({ user }: { user: User }) {
               <span className="w-3.5 h-3.5 rounded-full bg-[#8BBF78] border-2 border-black" />
             </div>
 
-            {activeTab === "explore." ? (
+            {activeTab === "images." ? (
+              <span />
+            ) : activeTab === "explore." ? (
               <span className="font-mono text-xs text-[#5C534E]">
                 semantic search
               </span>
@@ -258,10 +264,7 @@ function Garden({ user }: { user: User }) {
               <div className="h-full flex flex-col items-center justify-center text-center gap-2">
                 <span className="text-3xl animate-bounce">🔍</span>
                 <p className="font-mono text-sm font-bold text-[#1F1A17]">
-                  reading image & routing category...
-                </p>
-                <p className="text-xs text-[#5C534E]">
-                  saving image & extracting words
+                  reading image...
                 </p>
               </div>
             ) : isLoading ? (
@@ -322,7 +325,7 @@ function Garden({ user }: { user: User }) {
                     AI answer · {answer}
                   </p>
                 )}
-                {rootConnections.length > 0 && (
+                {activeTab !== "images." && rootConnections.length > 0 && (
                   <div className="mb-4 bg-[#EBF5E6] border-2 border-black rounded-2xl p-3.5 shadow-[3px_3px_0px_#000] flex flex-col gap-2">
                     <div className="flex items-center justify-between">
                       <span className="font-mono text-xs font-bold text-[#1F1A17]">
@@ -366,40 +369,38 @@ function Garden({ user }: { user: User }) {
 
                 {activeTab === "garden." && gardenCollections.length > 0 && (
                   <div className="mb-4 flex flex-col gap-2">
-                    {gardenCollections.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
-                          collections:
-                        </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[10px] font-bold text-[#5C534E] mr-0.5">
+                        collections:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveCollectionFilter("all")}
+                        className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
+                          activeCollectionFilter === "all"
+                            ? "bg-[#E5E0FA] text-[#1F1A17]"
+                            : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
+                        }`}
+                      >
+                        all
+                      </button>
+                      {gardenCollections.map(({ collection, count }) => (
                         <button
+                          key={collection.id}
                           type="button"
-                          onClick={() => setActiveCollectionFilter("all")}
+                          onClick={() =>
+                            setActiveCollectionFilter(collection.id)
+                          }
                           className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                            activeCollectionFilter === "all"
+                            activeCollectionFilter === collection.id
                               ? "bg-[#E5E0FA] text-[#1F1A17]"
                               : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
                           }`}
                         >
-                          all
+                          📦 {collection.name} ({count})
                         </button>
-                        {gardenCollections.map(({ collection, count }) => (
-                          <button
-                            key={collection.id}
-                            type="button"
-                            onClick={() =>
-                              setActiveCollectionFilter(collection.id)
-                            }
-                            className={`px-3 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer ${
-                              activeCollectionFilter === collection.id
-                                ? "bg-[#E5E0FA] text-[#1F1A17]"
-                                : "bg-[#FAF6EC] text-[#1F1A17] hover:bg-[#F7F3E8]"
-                            }`}
-                          >
-                            📦 {collection.name} ({count})
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -441,16 +442,22 @@ function Garden({ user }: { user: User }) {
                           : "head to home to plant a new thought or upload an image."}
                     </p>
                   </div>
+                ) : activeTab === "images." ? (
+                  <ImageGallery
+                    images={scope}
+                    archive={archive}
+                    retry={retryImage}
+                    remove={deleteThought}
+                    favourite={toggleFavourite}
+                  />
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="columns-1 lg:columns-2 gap-4">
                     {visibleThoughts.map((entries) => (
                       <NoteCard
                         key={JSON.stringify([
                           activeTab,
                           searchQuery,
-                          entries[0].image_url
-                            ? entries[0].id
-                            : entries[0].group_title || "pending",
+                          entries[0].group_title || "pending",
                         ])}
                         entries={entries}
                         titles={titles}
@@ -515,7 +522,6 @@ function Garden({ user }: { user: User }) {
         }}
         onCheckModalConnections={handleCheckModalConnections}
         onOpenConnectedThought={openEditModal}
-        onSaveAsSeparateTextNote={handleSaveAsSeparateTextNote}
         onUpdateThought={handleUpdateThought}
       />
 

@@ -38,15 +38,10 @@ export function imageFailure(stage: string, error: unknown) {
 }
 
 const bucket = supabase.storage.from("thought-images");
-export async function extract(file: File) {
-  const { createWorker, PSM } = await import("tesseract.js");
-  const worker = await createWorker("eng");
-  try {
-    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
-    return (await worker.recognize(file)).data.text.trim();
-  } finally {
-    await worker.terminate();
-  }
+export async function readOriginal(path: string) {
+  const { data, error } = await bucket.download(path);
+  if (error) throw error;
+  return data;
 }
 export async function upload(file: File) {
   const {
@@ -72,7 +67,6 @@ export async function removeImage(path: string) {
   if (error) alert("Image cleanup failed. Check thought-images storage.");
 }
 export async function downloadImage(path: string) {
-  const { data, error } = await bucket.download(path);
-  if (error) throw error;
+  const data = await readOriginal(path);
   return URL.createObjectURL(data);
 }

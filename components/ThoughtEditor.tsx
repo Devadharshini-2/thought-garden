@@ -1,8 +1,12 @@
 "use client";
-import {PrivateImage} from "./PrivateImage";
 
 import React, { useState } from "react";
-import { GardenCollection, normalizeTag, RootConnection, Thought } from "../types/garden";
+import {
+  GardenCollection,
+  normalizeTag,
+  RootConnection,
+  Thought,
+} from "../types/garden";
 
 interface ThoughtEditorProps {
   saving: boolean;
@@ -19,7 +23,7 @@ interface ThoughtEditorProps {
   onClose: () => void;
   onCheckModalConnections: () => void;
   onOpenConnectedThought: (thought: Thought) => void;
-  onSaveAsSeparateTextNote: () => void;
+
   onUpdateThought: () => void;
 }
 
@@ -38,7 +42,7 @@ export function ThoughtEditor({
   onClose,
   onCheckModalConnections,
   onOpenConnectedThought,
-  onSaveAsSeparateTextNote,
+
   onUpdateThought,
 }: ThoughtEditorProps) {
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -66,7 +70,7 @@ export function ThoughtEditor({
       <div
         onClick={(e) => e.stopPropagation()}
         inert={saving}
-        className="w-full max-w-lg bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] overflow-hidden max-h-[90vh] flex flex-col"
+        className="w-full max-w-lg bg-[#FFFDF7] border-2 border-black rounded-2xl shadow-[6px_6px_0px_#000] overflow-hidden max-h-[90dvh] flex flex-col"
       >
         <div className="flex items-center justify-between px-4 py-2.5 border-b-2 border-black bg-[#F7F3E8] shrink-0">
           <span className="font-mono text-xs font-bold text-[#5C534E]">
@@ -80,42 +84,30 @@ export function ThoughtEditor({
             ✕
           </button>
         </div>
-        <div className="p-5 flex flex-col gap-4 overflow-y-auto">
-          {editingThought.image_url && (
-            <div className="w-full max-h-52 rounded-xl border-2 border-black overflow-hidden bg-[#F7F3E8] flex items-center justify-center">
-              <PrivateImage path={editingThought.image_path!} alt="Original image" className="max-h-52 w-auto object-contain" />
-            </div>
-          )}
-
+        <div className="p-4 sm:p-5 flex flex-col gap-3 overflow-y-auto [overflow-wrap:anywhere]">
           <div>
             <label className="block font-mono text-xs font-bold text-[#5C534E] mb-1.5">
-              collections (curated boxes — pick any):
+              collections
             </label>
             <div className="flex flex-wrap gap-1.5 mb-2">
-              {allCollections.length === 0 ? (
-                <span className="font-mono text-[11px] text-[#625852]">
-                  no collections yet — create one below (e.g. short-film-ideas)
-                </span>
-              ) : (
-                allCollections.map((col) => {
-                  const isChecked = selectedCollectionIds.includes(col.id);
-                  return (
-                    <button
-                      key={col.id}
-                      type="button"
-                      onClick={() => onToggleCollection(col.id)}
-                      className={`px-2.5 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer transition-colors ${
-                        isChecked
-                          ? "bg-[#E5E0FA] text-[#1F1A17]"
-                          : "bg-white text-[#5C534E] hover:bg-[#FAF6EC]"
-                      }`}
-                    >
-                      {isChecked ? "✓ " : "+ "}
-                      {col.name}
-                    </button>
-                  );
-                })
-              )}
+              {allCollections.map((col) => {
+                const isChecked = selectedCollectionIds.includes(col.id);
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    onClick={() => onToggleCollection(col.id)}
+                    className={`px-2.5 py-1 rounded-full border-2 border-black font-mono text-[11px] font-bold cursor-pointer transition-colors ${
+                      isChecked
+                        ? "bg-[#E5E0FA] text-[#1F1A17]"
+                        : "bg-white text-[#5C534E] hover:bg-[#FAF6EC]"
+                    }`}
+                  >
+                    {isChecked ? "✓ " : "+ "}
+                    {col.name}
+                  </button>
+                );
+              })}
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -143,16 +135,17 @@ export function ThoughtEditor({
           </div>
 
           <div>
-            {editingThought.image_url && (
-              <label className="block font-mono text-xs font-bold text-[#5C534E] mb-1.5">
-                image transcript (separate from the text note):
-              </label>
+            {editingThought.source_image_id && (
+              <p className="font-mono text-xs mb-2">
+                Extracted text · saved in Garden. Review or correct below.
+              </p>
             )}
             <textarea
-              rows={5}
+              aria-label="Thought text"
+              rows={editingThought.source_image_id ? 8 : 5}
               value={editContent}
               onChange={(e) => onChangeEditContent(e.target.value)}
-              className="w-full bg-white border-2 border-black rounded-xl p-3 text-sm text-[#1F1A17] focus:outline-none resize-none leading-relaxed"
+              className="w-full bg-white border-2 border-black rounded-xl p-3 text-base sm:text-sm text-[#1F1A17] focus:outline-none resize-y leading-relaxed"
             />
           </div>
 
@@ -163,7 +156,9 @@ export function ThoughtEditor({
               disabled={isCheckingModalLinks}
               className="self-start px-3 py-1 rounded-full border-2 border-black bg-[#EBF5E6] text-[#1F1A17] font-mono text-xs font-bold hover:bg-[#d8ecd0] cursor-pointer disabled:opacity-50"
             >
-              {isCheckingModalLinks ? "tracing roots..." : "🌱 find root connections"}
+              {isCheckingModalLinks
+                ? "tracing roots..."
+                : "🌱 find root connections"}
             </button>
 
             {modalConnections.length > 0 && (
@@ -174,10 +169,17 @@ export function ThoughtEditor({
                     onClick={() => onOpenConnectedThought(mc.thought)}
                     className="bg-[#FAF6EC] border border-black rounded-xl p-2.5 cursor-pointer hover:bg-[#F7F3E8]"
                   >
-                    <p className="text-xs text-[#1F1A17] line-clamp-2">“{mc.thought.content}”</p>
+                    <p className="text-xs text-[#1F1A17] line-clamp-2">
+                      “{mc.thought.content}”
+                    </p>
                     <p className="font-mono text-[10px] font-bold text-[#4E6E49] mt-1">
                       🌱 {mc.linkReason} (
-                      {normalizeTag(mc.thought.category?.name || mc.thought.collection || "general")})
+                      {normalizeTag(
+                        mc.thought.category?.name ||
+                          mc.thought.collection ||
+                          "general",
+                      )}
+                      )
                     </p>
                   </div>
                 ))}
@@ -185,34 +187,21 @@ export function ThoughtEditor({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {editingThought.image_url ? (
-              <button
-                type="button"
-                onClick={onSaveAsSeparateTextNote}
-                className="px-3 py-1.5 rounded-full border-2 border-black bg-[#E5E0FA] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#D3D8F8] cursor-pointer"
-              >
-                open or create text note
-              </button>
-            ) : (
-              <div />
-            )}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-1.5 rounded-full border-2 border-black bg-white text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#F7F3E8] cursor-pointer"
-              >
-                cancel
-              </button>
-              <button
-                type="button"
-                onClick={onUpdateThought}
-                className="px-4 py-1.5 rounded-full border-2 border-black bg-[#F6C344] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#f0b929] cursor-pointer"
-              >
-                {saving ? "saving..." : "save changes"}
-              </button>
-            </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-full border-2 border-black bg-white text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#F7F3E8] cursor-pointer"
+            >
+              cancel
+            </button>
+            <button
+              type="button"
+              onClick={onUpdateThought}
+              className="px-4 py-1.5 rounded-full border-2 border-black bg-[#F6C344] text-[#1F1A17] shadow-[2px_2px_0px_#000] font-mono text-xs font-bold hover:bg-[#f0b929] cursor-pointer"
+            >
+              {saving ? "saving..." : "save changes"}
+            </button>
           </div>
         </div>
       </div>

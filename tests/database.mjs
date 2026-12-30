@@ -147,6 +147,8 @@ insert into categories values (1,'habits');insert into collections values(5);`);
       owner,
     ),
   );
+  await db.exec(readFileSync("supabase/ownership.sql", "utf8"));
+  await db.exec(readFileSync("supabase/categories.sql", "utf8"));
   await db.exec(`set role authenticated;set test.uid='${owner}';
     insert into garden_settings(weather) values('night');
     select garden_index('2','copy','${vec}')`);
@@ -182,6 +184,27 @@ insert into categories values (1,'habits');insert into collections values(5);`);
     db.exec(
       `insert into storage.objects values('thought-images','${owner}/bad.png')`,
     ),
+  );
+  for (const field of [
+    "source_image_id",
+    "merged_into",
+    "image_url",
+    "roots",
+  ]) {
+    const value =
+      field === "roots"
+        ? '[{"id":"2"}]'
+        : field === "image_url"
+          ? owner + "/private.png"
+          : "2";
+    await assert.rejects(
+      db.exec(
+        `insert into thoughts(content,${field}) values('bad','${value}')`,
+      ),
+    );
+  }
+  await assert.rejects(
+    db.exec(`insert into garden_vectors(seed,embedding) values('2','${vec}')`),
   );
   await assert.rejects(db.exec("select garden_edit('2','changed','1','{}')"));
   await db.exec(`update thoughts set content='bad' where id=2;delete from thoughts where id=2;
@@ -219,12 +242,12 @@ insert into categories values (1,'habits');insert into collections values(5);`);
   // Reproduce the old bulk request's missing-field-as-null semantics.
   await assert.rejects(
     db.exec(
-      "insert into thoughts(content,image_url,group_manual) values('photo','broken.png',null)",
+      "insert into thoughts(content,image_url,group_manual) values('photo','11111111-1111-1111-1111-111111111111/broken.png',null)",
     ),
     (error) => error.code === "23502" && error.column === "group_manual",
   );
   await db.exec(
-    "insert into thoughts(id,content,image_url,extracted_text,group_manual) values(76,'auto quote','auto.png','auto quote',false)",
+    "insert into thoughts(id,content,image_url,extracted_text,group_manual) values(76,'auto quote','11111111-1111-1111-1111-111111111111/auto.png','auto quote',false)",
   );
   assert.deepEqual(
     await rows(
@@ -233,13 +256,48 @@ insert into categories values (1,'habits');insert into collections values(5);`);
     [{ content: "auto quote", group_manual: false, group_title: null }],
   );
   await db.exec(
-    "insert into thoughts(id,content,image_url,extracted_text,ocr_category) values(77,'reading','pic.png','reading','Reading')",
+    "insert into thoughts(id,content,image_url,extracted_text,ocr_category) values(77,'reading','11111111-1111-1111-1111-111111111111/pic.png','reading','Reading')",
   );
   assert.deepEqual(
     await rows(
       "select group_title,group_manual from thoughts where source_image_id='77'",
     ),
     [{ group_title: "Reading", group_manual: true }],
+  );
+  await db.exec(`insert into thoughts(id,content,image_url) values(78,'Image without readable text','${owner}/new.png');
+    insert into thoughts(content,source_image_id) values('fresh transcript','78')`);
+  await assert.rejects(
+    db.exec(
+      "insert into thoughts(content,source_image_id) values('second attempt','78')",
+    ),
+  );
+  await db.exec(
+    "delete from thoughts where id=78;update thoughts set content='corrected' where source_image_id='78'",
+  );
+  assert.equal(
+    (await rows("select content from thoughts where source_image_id='78'"))[0]
+      .content,
+    "corrected",
+  );
+  await db.exec("delete from thoughts where source_image_id='77'");
+  assert.equal((await rows("select * from thoughts where id=77")).length, 1);
+  await db.exec(`insert into thoughts(content,group_title) values('alpha text','Alpha'),('beta text','Beta');
+    select garden_reorganize(array['Alpha','Beta'],'Combined');
+    insert into thoughts(content,group_title) values('alias example','Alpha')`);
+  assert.equal(
+    (await rows("select * from thoughts where group_title='Combined'")).length,
+    3,
+  );
+  await db.exec(
+    "select garden_reorganize(array['Combined'],'');insert into thoughts(content,group_title) values('old suggestion','Beta')",
+  );
+  assert.equal(
+    (
+      await rows(
+        "select * from thoughts where group_title='' and content in ('alpha text','beta text','alias example','old suggestion')",
+      )
+    ).length,
+    4,
   );
   await db.exec("reset role");
   await db.exec(readFileSync("supabase/rollback_multiuser.sql", "utf8"));

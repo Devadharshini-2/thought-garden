@@ -5,9 +5,7 @@ import { ThoughtCard, type ThoughtCardProps } from "./ThoughtCard";
 export function groupNotes(pool: Thought[]) {
   const groups = new Map<string, Thought[]>();
   for (const t of pool) {
-    const key = t.image_url
-      ? "image:" + t.id
-      : "group:" + (t.group_title || "").toLowerCase();
+    const key = (t.group_title || "").toLowerCase();
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(t);
   }
@@ -46,7 +44,7 @@ export function NoteCard({
       />
     );
   }
-  if (entries[0].image_url) return entry(entries[0]);
+
   const members = searching
     ? pool.filter(
         (t) =>
@@ -59,7 +57,7 @@ export function NoteCard({
     : members;
   const pending = ordered.filter((t) => !t.group_title && !t.group_manual);
   return (
-    <article className="min-w-0 self-start bg-white border-2 border-black rounded-xl p-4 shadow-[3px_3px_0px_#000] text-sm [overflow-wrap:anywhere]">
+    <article className="inline-block w-full align-top mb-4 break-inside-avoid min-w-0 bg-white border-2 border-black rounded-xl p-4 shadow-[3px_3px_0px_#000] text-sm [overflow-wrap:anywhere]">
       {!!pending.length && (
         <button
           className="font-mono underline text-xs py-3"
@@ -80,17 +78,12 @@ export function NoteCard({
         onClick={() => setExpanded(!expanded)}
       >
         <span aria-hidden>{expanded ? "▼" : "▶"}</span>
-        <strong className="flex-1">
+        <strong className="min-w-0 flex-1 line-clamp-2">
           {entries.some((t) => t.is_pinned) ? "📌 " : ""}
           {title}
         </strong>
         <span className="font-mono text-xs">{members.length}</span>
       </button>
-      {!entries[0].group_title && (
-        <p className="mt-2 text-xs font-mono text-[#5C534E]">
-          Choose a category from each entry’s ••• menu.
-        </p>
-      )}
       {!expanded && !searching && (
         <p className="line-clamp-3 mt-2 leading-relaxed">
           {entries
@@ -100,7 +93,7 @@ export function NoteCard({
         </p>
       )}
       {(expanded || searching) && (
-        <div className="grid gap-4 mt-3">
+        <div className="grid gap-3 mt-3">
           {(expanded ? ordered : entries).map((t) => (
             <div key={t.id}>
               {entry(t)}

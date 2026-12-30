@@ -82,7 +82,6 @@ export async function organize(
   pool: Thought[],
   categories: GardenCategory[],
   skip = "",
-  image = false,
   registry: CategoryGroup[] = [],
   manual = false,
 ) {
@@ -92,14 +91,7 @@ export async function organize(
       t.content === content &&
       (!t.extracted_text || t.extracted_text === content),
   );
-  if (
-    unchanged &&
-    !unchanged.image_url &&
-    !unchanged.merged_into &&
-    unchanged.id !== skip &&
-    !image &&
-    !manual
-  ) {
+  if (unchanged && unchanged.id !== skip && !manual) {
     return {
       group_title: null,
       tag: unchanged.collection || "general",
@@ -153,19 +145,18 @@ export async function organize(
         revision: target.revision,
       });
   }
-  const match =
-    image || manual
-      ? undefined
-      : duplicate(
-          content,
-          candidates,
-          scores,
-          related.some((t) => String(t.id) === result?.duplicate)
-            ? result.duplicate
-            : null,
-        );
+  const match = manual
+    ? undefined
+    : duplicate(
+        content,
+        candidates,
+        scores,
+        related.some((t) => String(t.id) === result?.duplicate)
+          ? result.duplicate
+          : null,
+      );
   return {
-    group_title: image ? "" : decision(result, candidates, registry),
+    group_title: decision(result, candidates, registry),
     tag,
     vec,
     roots,

@@ -1,4 +1,4 @@
-import { imageFailure } from "./images";
+import { imageFailure, upload, removeImage } from "./images";
 import { supabase } from "../lib/supabase";
 import {
   CategoryGroup,
@@ -157,18 +157,38 @@ export async function getOrCreateCollectionRecord(
   return data;
 }
 
+export async function storeOriginal(file: File, fingerprint: string) {
+  const path = await upload(file);
+  try {
+    const { data, errorMessage } = await insertThoughtRecord({
+      content: "Image without readable text",
+      image_url: path,
+      image_fingerprint: fingerprint,
+      categoryName: "general",
+      roots: [],
+      merged_into: null,
+    });
+    if (!data)
+      throw imageFailure("Could not save the image record", {
+        message: errorMessage,
+      });
+    return data;
+  } catch (error) {
+    await removeImage(path).catch(() => {});
+    throw error;
+  }
+}
 export async function insertThoughtRecord(payload: {
   group_title?: string | null;
   group_manual?: boolean;
   image_fingerprint?: string;
-  ocr_category?: string;
+  source_image_id?: string;
   roots: Thought["roots"];
   merged_into: string | null;
   content: string;
   categoryName: string;
   is_favourite?: boolean;
   image_url?: string;
-  extracted_text?: string;
 }): Promise<{ data: Thought | null; errorMessage?: string }> {
   const categoryRecord = await getOrCreateCategoryRecord(
     payload.categoryName,
@@ -185,7 +205,7 @@ export async function insertThoughtRecord(payload: {
     group_title: payload.group_title,
     group_manual: payload.group_manual ?? false,
     image_fingerprint: payload.image_fingerprint,
-    ocr_category: payload.ocr_category,
+    source_image_id: payload.source_image_id,
     roots: payload.roots,
     merged_into: payload.merged_into,
     is_favourite: payload.is_favourite ?? false,
@@ -193,8 +213,6 @@ export async function insertThoughtRecord(payload: {
     category_id: categoryRecord?.id ?? null,
   };
   if (payload.image_url) insertBody.image_url = payload.image_url;
-  if (payload.extracted_text)
-    insertBody.extracted_text = payload.extracted_text;
 
   // A bulk insert lists even undefined keys as columns, turning omitted values
   // into NULL instead of database defaults. This operation saves exactly one row.
@@ -219,6 +237,7 @@ export async function insertThoughtRecord(payload: {
   return {
     data: {
       ...data,
+      image_path: data.image_url ?? undefined,
       collection: cleanName,
       category: categoryRecord,
       collections: [],
@@ -306,43 +325,17 @@ export async function fetchGroups(): Promise<CategoryGroup[]> {
 }
 export async function manageGroup(
   operation: string,
-  original: string,
+  sources: string[],
   destination: string,
 ) {
+  if (operation === "merge" || operation === "delete") {
+    await supabase
+      .rpc("garden_reorganize", { sources, destination })
+      .throwOnError();
+    return;
+  }
+  const original = sources[0] ?? "";
   await supabase
     .rpc("garden_manage", { operation, original, destination })
     .throwOnError();
-}
-export async function transcribe(seed: string, body: string) {
-  await supabase
-    .rpc("garden_transcribe", { seed: String(seed), body })
-    .throwOnError();
-}
-
-// The insert trigger normally creates the transcript. Verify it before reporting
-// success, including when reprocessing an existing image or recovering a failed split.
-export async function ensureTranscript(
-  id: string,
-  text: string,
-  category: string,
-) {
-  const lookup = async () => {
-    const { data } = await supabase
-      .from("thoughts")
-      .select("id,revision,group_title,group_manual,merged_into")
-      .eq("source_image_id", String(id))
-      .maybeSingle()
-      .throwOnError();
-    return data;
-  };
-  let entry = await lookup();
-  if (!entry) {
-    await transcribe(id, text);
-    entry = await lookup();
-  }
-  if (!entry) throw Error("No linked transcript");
-  if (category && !entry.group_manual && !entry.merged_into) {
-    const updated = await assignGroup(entry, category, true);
-    if (!updated) throw Error("Stale transcript");
-  }
 }
